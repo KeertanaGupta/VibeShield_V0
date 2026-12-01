@@ -116,6 +116,33 @@ class ProjectViewSet(
             status=status.HTTP_201_CREATED,
         )
 
+    @action(detail=True, methods=["get"], url_path="security-rules")
+    def security_rules(self, request, pk=None):
+        """Feature 19: the AI security memory learned for this project."""
+        from findings.memory import RULE_FILES, render_block
+
+        project = self.get_object()
+        rules = list(project.security_rules.filter(active=True))
+        return Response(
+            {
+                "rules": SecurityRuleSerializer(rules, many=True).data,
+                "files": list(RULE_FILES),
+                "preview": render_block(rules) if rules else "",
+            }
+        )
+
+
+class SecurityRuleSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    key = serializers.CharField()
+    category = serializers.CharField()
+    cwe_id = serializers.CharField()
+    title = serializers.CharField()
+    rule = serializers.CharField()
+    example = serializers.CharField()
+    source_finding = serializers.IntegerField(source="source_finding_id", allow_null=True)
+    updated_at = serializers.DateTimeField()
+
 
 @api_view(["GET"])
 def benchmarks(request):

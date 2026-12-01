@@ -282,3 +282,18 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - **Approval:** Claude never clicks Approve or Reject on Keertana's behalf. The approval gate is the human-in-the-loop control (design rule 6), and an attempt to automate it was correctly blocked. The approval flow is tested with test data only.
   - **Local benchmarks:** an approved patch is *exported* as `/workspaces/scan-<id>/exports/F-<id>-v<n>.patch`, and the `PullRequest` status is `exported`. GitHub repositories get a branch and a real PR.
   - **Dashboard rendering:** Next.js `cacheComponents` and `partialPrefetching` (on by default in the template) are disabled. The dashboard is client-rendered and polls the API, so instant-prerender validation only produced false errors for `useParams()`.
+
+## D-037 — Feature 19 design: AI security memory (rules-file generation)
+- **Date:** 2026-12-02 · **Status:** Accepted (autonomous mode, D-027)
+- **Generating component:** `findings/memory.py` is deterministic code; no LLM is needed. It maps a verified fix (category, CWE, route, middleware names from the app map, file, package and version) to an imperative, project-specific rule. Some example rules:
+  - "Routes that load a record by `:id` must check it belongs to `req.user` …"
+  - "Admin routes must use `requireAdmin` …"
+  - "Never concatenate request data into SQL …"
+- **Storage:** a new `SecurityRule` model (19th model): project, source finding, `key` (category, CWE and subject; unique per project), title, rule, example, `active`. Rules accumulate across scans, so the project builds up a memory over time.
+- **Trigger:** `RECORD_VERIFICATION` creates or updates the rules **only when a finding is verified fixed**, so unconfirmed suspicions never become rules.
+- **Delivery:** inside the **same human-approved PR**. Before committing the approved patch, `CREATE_PULL_REQUEST` writes all of the project's active rules into `.cursorrules`, `CLAUDE.md`, `AGENTS.md` and `.github/copilot-instructions.md` in the patched workspace. For local benchmarks, the files are part of the exported patch. Nothing reaches the repository without approval.
+- **Merge strategy:** each file gets one managed block between `<!-- vibeshield:security-rules:begin -->` and `<!-- vibeshield:security-rules:end -->`. Only text between the markers is replaced, and everything outside them is preserved byte for byte. A file without markers has the block appended, and a missing file is created.
+- **Visibility:**
+  - `GET /api/projects/{id}/security-rules/` lists the rules.
+  - `GET /api/projects/{id}/security-rules/preview/` shows the rendered block.
+  - The project page in the dashboard shows the memory.

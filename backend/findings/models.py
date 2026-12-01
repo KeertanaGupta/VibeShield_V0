@@ -127,3 +127,33 @@ class Evidence(models.Model):
 
     def __str__(self) -> str:
         return f"{self.kind} ({self.supports}) for F-{self.finding_id}"
+
+
+class SecurityRule(models.Model):
+    """AI security memory (Feature 19, D-037): a project-specific rule learned from a verified
+    fix, written into the repository's AI-assistant rules files inside the approved PR."""
+
+    project = models.ForeignKey(
+        "projects.Project", on_delete=models.CASCADE, related_name="security_rules"
+    )
+    source_finding = models.ForeignKey(
+        Finding, null=True, blank=True, on_delete=models.SET_NULL, related_name="rules"
+    )
+    key = models.CharField(max_length=200)  # dedupe: category + cwe + subject
+    category = models.CharField(max_length=40, choices=Category.choices)
+    cwe_id = models.CharField(max_length=20, blank=True)
+    title = models.CharField(max_length=200)
+    rule = models.TextField()  # imperative guidance for an AI coding assistant
+    example = models.TextField(blank=True)  # where it applies in this codebase
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["project", "key"], name="unique_rule_per_project")
+        ]
+        ordering = ["category", "id"]
+
+    def __str__(self) -> str:
+        return f"{self.key}: {self.title}"

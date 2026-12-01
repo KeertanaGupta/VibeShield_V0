@@ -172,7 +172,11 @@ def record_verification(task) -> AgentResult:
             if regression.get("vulnerable")
             else (data.get("reason") or "security regression could not run")
         )
+    rules_learned: list[str] = []
     if fixed:
+        from findings.memory import remember
+
+        rules_learned = [rule.key for rule in remember(task.finding)]  # Feature 19
         final = _tool(task, "generate_diff", patch_id=patch.pk)
         if final.ok and final.output["diff"]:
             patch.diff = final.output["diff"]
@@ -217,5 +221,6 @@ def record_verification(task) -> AgentResult:
                 "after": after.get("status") if isinstance(after, dict) else after,
             },
             "tests_passed": bool(data.get("tests_passed")),
+            "rules_learned": rules_learned,
         },
     )

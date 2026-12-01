@@ -156,7 +156,45 @@ function ProjectDetail({ id }: { id: string }) {
           )}
         </Card>
       </div>
+      <SecurityMemory id={id} />
     </>
+  );
+}
+
+type SecurityRules = {
+  rules: { id: number; title: string; rule: string; example: string; category: string; cwe_id: string }[];
+  files: string[];
+  preview: string;
+};
+
+/** Feature 19: rules learned from verified fixes, shipped to AI assistants inside approved PRs. */
+function SecurityMemory({ id }: { id: string }) {
+  const { data } = usePoll<SecurityRules>(`/api/projects/${id}/security-rules/`, 15000);
+  if (!data) return null;
+  return (
+    <Card className="mt-4">
+      <h2 className="font-medium">AI security memory</h2>
+      <p className="mb-3 text-sm text-zinc-500">
+        Rules learned from verified fixes. On approval they are written into {data.files.map((f) => f).join(", ")} (a
+        VibeShield-managed section) so AI coding assistants do not repeat the mistake.
+      </p>
+      {data.rules.length ? (
+        <ol className="list-decimal space-y-2 pl-5 text-sm">
+          {data.rules.map((rule) => (
+            <li key={rule.id}>
+              <span className="font-medium">{rule.title}</span>{" "}
+              <span className="text-xs text-zinc-500">
+                {rule.category.replaceAll("_", " ")} · {rule.cwe_id}
+              </span>
+              <p>{rule.rule}</p>
+              {rule.example && <p className="text-xs text-zinc-500">{rule.example}</p>}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="text-sm text-zinc-500">No rules yet — they appear when a fix is verified.</p>
+      )}
+    </Card>
   );
 }
 

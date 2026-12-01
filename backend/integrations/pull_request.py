@@ -15,7 +15,7 @@ from agents.models import TaskType
 from agents.schemas import AgentResult, EvidenceItem
 from integrations.models import PullRequest, PullRequestStatus
 from remediation.models import Approval, ApprovalDecision, Patch, TestRun
-from scans.workspace import scan_dir
+from scans.workspace import patched_dir, scan_dir
 from tools.executor import execute_tool
 
 
@@ -41,7 +41,7 @@ def proof_summary(finding, patch) -> dict:
     }
 
 
-def pr_body(finding, patch, approval) -> str:
+def pr_body(finding, patch, approval, rules_files: list[str] | None = None) -> str:
     proof = proof_summary(finding, patch)
     unit = proof["tests"].get("unit")
     lines = [
@@ -78,6 +78,18 @@ def pr_body(finding, patch, approval) -> str:
         patch.rationale or "Minimal fix.",
         "",
         f"Files: {', '.join(f'`{f}`' for f in patch.files_changed)}",
+        *(
+            [
+                "",
+                "### AI security memory",
+                "Learned rules were added to "
+                + ", ".join(f"`{f}`" for f in rules_files)
+                + " (VibeShield-managed section) so AI coding assistants don't repeat this "
+                "mistake.",
+            ]
+            if rules_files
+            else []
+        ),
         "",
         "---",
         f"Reviewed and approved in VibeShield by **{approval.reviewer.username}** on "
@@ -92,12 +104,32 @@ def pr_body(finding, patch, approval) -> str:
     return "\n".join(lines)
 
 
+def _add_security_memory(task, patch) -> list[str]:
+    """Feature 19: write the project's learned rules into the approved change."""
+    from findings.memory import write_rules_files
+
+    workspace = patched_dir(task.scan_id, patch.pk)
+    if not workspace.is_dir():
+        return []
+    return write_rules_files(task.scan.project, workspace)
+
+
+def _workspace_diff(task, patch) -> str:
+    from tools.impl.remediation import _git
+
+    workspace = patched_dir(task.scan_id, patch.pk)
+    if not workspace.is_dir():
+        return patch.diff
+    _git(workspace, "add", "-A")
+    return _git(workspace, "diff", "--cached", "--no-color", "--no-ext-diff")
+
+
 def _export_patch(task, finding, patch, approval) -> dict:
     exports = scan_dir(task.scan_id) / "exports"
     exports.mkdir(parents=True, exist_ok=True)
     path = exports / f"F-{finding.pk}-v{patch.version}.patch"
     header = f"# {finding.title}\n# Approved by {approval.reviewer.username}\n"
-    path.write_text(header + patch.diff, encoding="utf-8")
+    path.write_text(header + _workspace_diff(task, patch), encoding="utf-8")
     return {"exported_patch": str(path)}
 
 
@@ -126,6 +158,7 @@ def create_pull_request(task) -> AgentResult:
             "error": None,
         },
     )
+    rules_files = _add_security_memory(task, patch)
     if repository.provider != "github":
         exported = _export_patch(task, finding, patch, approval)
         record.status = PullRequestStatus.EXPORTED
@@ -133,7 +166,13 @@ def create_pull_request(task) -> AgentResult:
         return AgentResult(
             status="succeeded",
             confidence=1.0,
-            output={"url": "", "mode": "export", **exported, "pull_request_id": record.pk},
+            output={
+                "url": "",
+                "mode": "export",
+                **exported,
+                "pull_request_id": record.pk,
+                "rules_files": rules_files,
+            },
         )
 
     title = f"VibeShield: fix {finding.category.replace('_', ' ')} in {finding.file_path}"[:200]
@@ -160,7 +199,7 @@ def create_pull_request(task) -> AgentResult:
             "patch_id": patch.pk,
             "branch": branch,
             "title": title,
-            "body": pr_body(finding, patch, approval),
+            "body": pr_body(finding, patch, approval, rules_files),
         },
         caller="system",
         agent_task=task,
@@ -184,5 +223,6 @@ def create_pull_request(task) -> AgentResult:
             "branch": branch,
             "pull_request_id": record.pk,
             "opened_at": timezone.now().isoformat(),
+            "rules_files": rules_files,
         },
     )
