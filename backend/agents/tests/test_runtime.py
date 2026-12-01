@@ -163,7 +163,7 @@ def test_refusal_fails_the_run(task):
 
 
 def test_llm_errors_fail_the_run(task):
-    # no script registered for this agent -> LLMError
+    # an agent key with no mock script registered -> LLMError inside the gateway
     with pytest.raises(AgentRunError):
-        run_agent(task, SPEC, "go")
+        run_agent(task, AgentSpec(key="unregistered_agent", system_prompt="x"), "go")
     assert AgentRun.objects.get().status == "failed"

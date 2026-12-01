@@ -20,6 +20,7 @@ from agents.handlers import NonRetryableError, handler
 from agents.models import TaskType
 from agents.schemas import AgentResult, EvidenceItem
 from integrations.github import auth_header_for_git
+from scans.indexing import index_workspace
 from scans.workspace import repo_dir, scan_dir
 
 COPY_IGNORE = shutil.ignore_patterns("node_modules", ".git", ".next", "dist", "build", "*.log")
@@ -118,6 +119,7 @@ def prepare_repository(task) -> AgentResult:
     commit_sha = _git(["rev-parse", "HEAD"], cwd=dest)
     type(scan).objects.filter(pk=scan.pk).update(commit_sha=commit_sha)
     files = _count_files(dest)
+    index = index_workspace(scan, dest)  # code index for semantic retrieval (Feature 6)
     return AgentResult(
         status="succeeded",
         confidence=1.0,
@@ -127,5 +129,10 @@ def prepare_repository(task) -> AgentResult:
                 summary=f"Checked out {repository} at {commit_sha[:12]} ({files} files)",
             )
         ],
-        output={"commit_sha": commit_sha, "files": files, "provider": repository.provider},
+        output={
+            "commit_sha": commit_sha,
+            "files": files,
+            "provider": repository.provider,
+            "code_index": index,
+        },
     )

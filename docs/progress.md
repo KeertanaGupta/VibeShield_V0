@@ -16,8 +16,8 @@ Updated at the end of every feature. The build order follows design doc §19.
 | 20 (part) | First 2–3 benchmark apps | ✅ Done 2026-12-02 (3 apps) |
 | 4 | Static scanners | ✅ Done 2026-12-02 |
 | 3, 5 | Mapper Agent, Security Analyzer Agent | ✅ Done 2026-12-02 |
-| 6 | Investigation Agent | ⏭ Next |
-| 7 | Docker sandbox + Validation Agent | |
+| 6 | Investigation Agent | ✅ Done 2026-12-02 |
+| 7 | Docker sandbox + Validation Agent | ⏭ Next |
 | 8, 9 | Remediation Agent, Test/Verification Agent | |
 | 10 | Human approval + GitHub PR | |
 | 15 | Dashboard pages (alongside each feature) | |
@@ -166,6 +166,17 @@ Updated at the end of every feature. The build order follows design doc §19.
 - **Verified:**
   - **163 passed**, ruff clean.
   - **Live run from the dashboard** on `orders-idor`, through Celery: PREPARE → MAP → STATIC → ANALYZE created 3 findings: IDOR on `GET /api/orders/:id` (A01, CWE-639), the hard-coded secret (A07, CWE-798) and lodash (A06). The scan stops at INVESTIGATE because that handler comes next, in Feature 6.
+
+## Feature 6: Investigation Agent (+ pgvector semantic search)
+- **Code index** (`scans/indexing.py`): during `PREPARE_REPOSITORY`, source and config files are split into 40-line windows (10-line overlap) and embedded through the gateway into `CodeChunk.embedding` (768-dimension pgvector with an HNSW index). If embedding fails, indexing is skipped and preparation continues.
+- **Semantic search:** `search_code(mode="semantic")` ranks chunks by pgvector cosine distance and returns path, lines, similarity and content.
+- **Investigation Agent (`INVESTIGATE_FINDING`):**
+  - First it gathers context deterministically: the finding, the scanner evidence, the route and auth from the app map, the code at the finding (recorded as `code_snippet` evidence) and semantically related code.
+  - The LLM can then read more code and decides `verdict` (supported, refuted or inconclusive), with related code, an **exploit hypothesis** (method, path, actor, target, vulnerable and fixed signals) and a fix hint.
+  - The finding's confidence is updated from the result.
+- **Verified:**
+  - **176 passed** (`git log` has the commit).
+  - **Live scan through Celery** on `orders-idor`: IDOR was investigated as supported and sent to `VALIDATE_FINDING`. The secret and lodash findings were confirmed from static evidence and sent to `GENERATE_PATCH`. Those steps come in Features 7 and 8.
 
 ## Known issues / notes
 - **To connect a real GitHub repository**, Keertana adds a fine-grained token to `.env` as `GITHUB_TOKEN`; `.env.example` explains which permissions it needs. Then run `docker compose up -d`.
