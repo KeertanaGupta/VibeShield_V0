@@ -131,6 +131,14 @@ OLLAMA_BASE_URL = env("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
 EMBEDDING_PROVIDER = env("EMBEDDING_PROVIDER", "fake")
 EMBEDDING_MODEL = env("EMBEDDING_MODEL", "nomic-embed-text")
 EMBEDDING_DIMENSIONS = 768  # pgvector column size; changing it needs a migration
+LLM_EFFORT = env("LLM_EFFORT", "medium")  # low | medium | high | xhigh | max (Anthropic)
+LLM_REFUSAL_FALLBACK = env_bool("LLM_REFUSAL_FALLBACK", True)  # server-side fallbacks="default"
+LLM_MAX_TOKENS = int(env("LLM_MAX_TOKENS", "16000"))
+LLM_MAX_RETRIES = 2
+LLM_RETRY_BASE_SECONDS = 2.0
+LLM_DEFAULT_SCAN_TOKEN_BUDGET = int(env("LLM_DEFAULT_SCAN_TOKEN_BUDGET", "2000000"))
+AGENT_MAX_ITERATIONS = 8  # LLM <-> tool turns per agent run (D-018)
+AGENT_TOOL_RESULT_MAX_CHARS = 30_000  # tool output passed back to the model
 
 LOGGING = {
     "version": 1,

@@ -9,8 +9,8 @@ Updated at the end of every feature. The build order follows design doc §19.
 | A | Design: decisions, architecture, CLAUDE.md | ✅ Approved 2026-12-02 |
 | 0 | Foundation: Compose, Django + 8 apps + 17 models, Celery + 6 queues, Next.js | ✅ Done 2026-12-02 |
 | 12 + 14 | Tool Executor with audit logging | ✅ Done 2026-12-02 |
-| 16 | LLM Gateway | ⏭ Next |
-| 13 | Async queues + scan lifecycle API | |
+| 16 | LLM Gateway | ✅ Done 2026-12-02 |
+| 13 | Async queues + scan lifecycle API | ⏭ Next |
 | 11 | Agent Orchestrator | |
 | 2, 1 | Authentication; Projects + GitHub repository connection | |
 | 20 (part) | First 2–3 benchmark apps | |
@@ -61,6 +61,28 @@ Updated at the end of every feature. The build order follows design doc §19.
 - Repository tools are implemented: `list_files`, `read_file`, `search_code` (text mode; semantic mode comes with Feature 6) and `inspect_git_diff` (commit refs only, fixed argv, no shell).
 - Added a `workspaces` volume (`/workspaces/scan-<id>/repo`), git in the backend image and a read-only audit view in the admin.
 - **Verified:** **63 passed**, ruff clean. The tests cover unknown, non-whitelisted, disabled and invalid-argument calls, path and symlink escapes, failure, timeout, truncation, and the approval gate (missing, rejected and approved).
+
+## Feature 16: LLM Gateway (+ agent runtime)
+- `vibeshield/llm/`:
+  - `LLMGateway.complete(...)` picks the provider from settings, enforces the **per-scan token budget**, retries transient errors with backoff and adds token usage to `Scan.llm_tokens_used`. It never executes tools.
+  - The neutral message format is in `types.py`. Each provider translates it into its own API format.
+- **Providers:**
+  - `mock`: scripted, deterministic, used by all tests. Agents can register a default heuristic script, so the pipeline runs with no API key.
+  - `ollama`: `qwen3:8b` chat plus `nomic-embed-text` embeddings. Checked live from a container: 768 dimensions.
+  - `anthropic`: SDK 2.16.0, default model `claude-sonnet-5-5`. One Messages API turn per call.
+    - The effort level is set explicitly (`LLM_EFFORT`, default `medium`).
+    - Server-side refusal fallbacks are on (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), because security content can trip the safety classifiers.
+    - `stop_reason` is checked before content is read.
+    - Assistant blocks are replayed verbatim, so thinking blocks are preserved.
+    - Credentials come only from `ANTHROPIC_API_KEY` in `.env`.
+- **Embeddings:** `FakeEmbedder` (a deterministic hashed bag of tokens; similar code ends up closer) and `OllamaEmbedder`.
+- `agents/schemas.py`: `TaskEnvelope` (the shape from design doc §6) and `AgentResult` (status, evidence, tool_calls, confidence, next_action, output), both Pydantic.
+- `agents/runtime.py` (`run_agent`) runs the LLM ↔ Tool Executor loop:
+  - The model sees only its whitelisted, enabled tools plus `submit_result`.
+  - Invalid results go back to the model as tool errors, within the 8-iteration cap.
+  - A refusal, the iteration limit or an LLM error fails the `AgentRun`.
+  - Tool output reaches the model as untrusted data, under a fixed security notice in the system prompt.
+- **Verified:** **86 passed**, ruff clean. The provider tests use fake clients, so there are no network calls.
 
 ## Known issues / notes
 - The docker-socket-proxy is not added yet; it comes with Feature 7. Nothing can reach Docker yet.
