@@ -10,6 +10,7 @@ WORKDIR /app
 # git: read-only repository tools and cloning scanned repositories.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates curl \
+       libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 # --- Static scanners (Feature 4, D-008). Pinned versions, checksums from the official releases.

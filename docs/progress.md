@@ -22,7 +22,10 @@ Updated at the end of every feature. The build order follows design doc §19.
 | 10 | Human approval + GitHub PR | ✅ Done 2026-12-02 |
 | 15 | Dashboard pages (alongside each feature) | |
 | ★ | Milestone: end-to-end broken access control slice | 🟡 Ready; needs Keertana's approval click (+ GITHUB_TOKEN for a real PR) |
-| … | Remaining categories, 17 Reports, 19 AI memory, 20 Benchmark | |
+| 15 | Remaining categories | ✅ All five categories run through the full loop (Features 4–10) |
+| 17 | Proof-backed reports | ✅ Done 2026-12-02 |
+| 19 | AI security memory | ⏭ Next |
+| 20 | Full benchmark + comparison | |
 | stretch | 18 Diff rescans, WebSockets | |
 
 ## Feature 0: Foundation
@@ -236,6 +239,21 @@ Updated at the end of every feature. The build order follows design doc §19.
   2. Add a fine-grained `GITHUB_TOKEN` (see `.env.example`), then run `docker compose up -d`.
   3. Set your GitHub username in the profile (`PATCH /api/auth/me/`, or sign up with it).
   4. Connect the repository in the project page, start a scan, and approve the verified finding. VibeShield then opens the PR.
+
+## Feature 17: Proof-backed reports
+- `GET /api/scans/{id}/report/?output=html|pdf|json` (owner only; `format` is reserved by DRF). Built by `findings/report.py` and rendered from the `findings/report.html` template; PDFs come from WeasyPrint 70.
+- **Summary** by severity:
+  - total, confirmed, fixed and pending (confirmed but not yet verified fixed);
+  - plus awaiting review and rejected.
+- **Each finding** shows:
+  - OWASP 2021 category and name, CWE, location, confidence and source;
+  - the **exploit request**, the status **before** and **after** the fix (e.g. 200 → 403), or the static re-check result;
+  - the patch rationale and a colored diff;
+  - the human review and the PR.
+- The dashboard scan page has Report (HTML), PDF and JSON buttons.
+- **Verified:**
+  - 233 tests pass, including the summary counts, OWASP/CWE mapping, proof content, that the PDF starts with `%PDF`, and API ownership.
+  - The live report for scan 7 (`orders-idor`) shows 3 total, 3 confirmed and 3 fixed.
 
 ## Known issues / notes
 - **To connect a real GitHub repository**, Keertana adds a fine-grained token to `.env` as `GITHUB_TOKEN`; `.env.example` explains which permissions it needs. Then run `docker compose up -d`.

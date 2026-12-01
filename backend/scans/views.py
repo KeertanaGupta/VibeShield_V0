@@ -1,3 +1,4 @@
+from django.http import HttpResponse, JsonResponse
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -61,3 +62,24 @@ class ScanViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.Gen
                 "tool_executions": ToolExecutionSerializer(executions, many=True).data,
             }
         )
+
+    @action(detail=True, methods=["get"])
+    def report(self, request, pk=None):
+        """Feature 17: ?output=html (default) | pdf | json  (`format` is reserved by DRF)."""
+        from findings.report import build_report, render_html, render_pdf
+
+        scan = self.get_object()
+        report = build_report(scan)
+        fmt = request.query_params.get("output", "html")
+        name = f"vibeshield-scan-{scan.pk}"
+        if fmt == "json":
+            response = JsonResponse(report, json_dumps_params={"indent": 2})
+        elif fmt == "pdf":
+            response = HttpResponse(render_pdf(report), content_type="application/pdf")
+            response["Content-Disposition"] = f'attachment; filename="{name}.pdf"'
+            return response
+        else:
+            response = HttpResponse(render_html(report), content_type="text/html; charset=utf-8")
+        if request.query_params.get("download"):
+            response["Content-Disposition"] = f'attachment; filename="{name}.{fmt}"'
+        return response

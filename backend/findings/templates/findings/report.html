@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VibeShield report — scan {{ report.scan.id }}</title>
+<style>
+  :root { --ink:#18181b; --muted:#71717a; --line:#e4e4e7; --bg:#ffffff; --soft:#f4f4f5;
+          --red:#b91c1c; --green:#047857; --amber:#b45309; --blue:#1d4ed8; }
+  * { box-sizing: border-box; }
+  body { font: 13px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+         color: var(--ink); background: var(--bg); margin: 0; padding: 32px; }
+  h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 28px 0 10px; }
+  h3 { font-size: 15px; margin: 0; }
+  .muted { color: var(--muted); } .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .meta { display: grid; grid-template-columns: 160px 1fr; gap: 2px 12px; margin: 12px 0 0; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .finding { border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 16px 0;
+             page-break-inside: avoid; }
+  .sev { font-size: 11px; font-weight: 700; text-transform: uppercase; }
+  .sev-critical, .sev-high { color: var(--red); } .sev-medium { color: var(--amber); }
+  .sev-low, .sev-info { color: var(--muted); }
+  .badge { display: inline-block; padding: 1px 6px; border-radius: 4px; background: var(--soft);
+           font-size: 11px; }
+  .status-fixed, .status-approved, .status-pr_opened { background: #d1fae5; color: var(--green); }
+  .status-fix_failed, .status-error { background: #fee2e2; color: var(--red); }
+  .proof { display: grid; grid-template-columns: 1fr 120px 120px; gap: 8px; margin-top: 12px; }
+  .box { border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  .big { font-size: 22px; font-weight: 700; } .bad { color: var(--red); } .good { color: var(--green); }
+  pre.diff { background: #0f0f10; color: #e4e4e7; padding: 10px; border-radius: 6px; font-size: 11px;
+             overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; }
+  .add { color: #34d399; } .del { color: #f87171; } .hunk { color: #60a5fa; } .meta-line { color: #71717a; }
+  footer { margin-top: 32px; color: var(--muted); font-size: 11px; }
+  @media print { body { padding: 0; } }
+</style>
+</head>
+<body>
+  <h1>VibeShield security report</h1>
+  <div class="muted">Proof-backed results: detect → investigate → reproduce → fix → test → verify → human approval</div>
+  <div class="meta">
+    <span class="muted">Project</span><span>{{ report.scan.project }}</span>
+    <span class="muted">Repository</span><span class="mono">{{ report.scan.repository }}{% if report.scan.commit %} @ {{ report.scan.commit|slice:":12" }}{% endif %}</span>
+    <span class="muted">Scan</span><span>#{{ report.scan.id }} · {{ report.scan.status }}{% if report.scan.framework %} · {{ report.scan.framework }}, {{ report.scan.routes }} routes{% endif %}</span>
+    <span class="muted">Generated</span><span>{{ report.generated_at }}</span>
+  </div>
+
+  <h2>Summary</h2>
+  <table>
+    <thead><tr><th></th>{% for s in report.severities %}<th class="num">{{ s }}</th>{% endfor %}<th class="num">total</th></tr></thead>
+    <tbody>
+    {% for label, row in report.summary.items %}
+      <tr><td>{{ label|capfirst }}</td>{% for s in report.severities %}<td class="num">{% for k, v in row.items %}{% if k == s %}{{ v }}{% endif %}{% endfor %}</td>{% endfor %}<td class="num"><strong>{{ row.total }}</strong></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Confirmed = reproduced in the sandbox or proven by static evidence. Fixed = exploit blocked / finding gone and existing tests pass. Pending = confirmed but not yet verified fixed.</p>
+
+  <h2>Findings</h2>
+  {% for f in report.findings %}
+  <div class="finding">
+    <div style="display:flex;justify-content:space-between;gap:12px">
+      <h3>F-{{ f.id }} · {{ f.title }}</h3>
+      <span class="badge status-{{ f.status }}">{{ f.status }}</span>
+    </div>
+    <div style="margin-top:4px">
+      <span class="sev sev-{{ f.severity }}">{{ f.severity }}</span> ·
+      {{ f.owasp }} {{ f.owasp_name }} · <span class="mono">{{ f.cwe }}</span> ·
+      <span class="muted">{{ f.category }} · confidence {{ f.confidence|floatformat:2 }} · source {{ f.source }}</span>
+    </div>
+    <div class="mono" style="margin-top:4px">{% if f.location.route %}{{ f.location.method }} {{ f.location.route }} · {% endif %}{{ f.location.file }}{% if f.location.start_line %}:{{ f.location.start_line }}{% endif %}</div>
+    {% if f.description %}<p>{{ f.description|truncatechars:600 }}</p>{% endif %}
+
+    {% if f.proof.exploit_request %}
+    <div class="proof">
+      <div class="box"><div class="muted">Exploit request</div>
+        <div class="mono">{{ f.proof.exploit_request.method }} {{ f.proof.exploit_request.path }}</div>
+        <div class="muted">as {{ f.proof.exploit_request.as_user|default:"anonymous" }}</div></div>
+      <div class="box"><div class="muted">Before fix</div><div class="big bad">{{ f.proof.status_before|default:"—" }}</div></div>
+      <div class="box"><div class="muted">After fix</div><div class="big good">{{ f.proof.status_after|default:"—" }}</div></div>
+    </div>
+    {% elif f.proof.regression %}
+    <p><strong>Verification:</strong> {{ f.proof.regression.after }}</p>
+    {% endif %}
+
+    {% if f.patch %}
+    <p style="margin-bottom:0"><strong>Patch v{{ f.patch.version }}</strong> ({{ f.patch.status }}): {{ f.patch.rationale }}</p>
+    <pre class="diff">{% for l in f.patch.diff_lines %}<span class="{% if l.kind == 'meta' %}meta-line{% else %}{{ l.kind }}{% endif %}">{{ l.text }}</span>
+{% endfor %}</pre>
+    {% endif %}
+    {% if f.review %}<p><strong>Human review:</strong> {{ f.review.decision }} by {{ f.review.reviewer }}{% if f.review.comment %} — “{{ f.review.comment }}”{% endif %}</p>{% endif %}
+    {% if f.pull_request %}<p><strong>Pull request:</strong> {% if f.pull_request.url %}<a href="{{ f.pull_request.url }}">#{{ f.pull_request.number }}</a>{% else %}{{ f.pull_request.status }}{% endif %} ({{ f.pull_request.branch }})</p>{% endif %}
+  </div>
+  {% empty %}
+  <p class="muted">No findings.</p>
+  {% endfor %}
+
+  <footer>Generated by VibeShield. Only applications the owner is authorized to test are scanned; exploits ran in an isolated sandbox with seeded test accounts.</footer>
+</body>
+</html>

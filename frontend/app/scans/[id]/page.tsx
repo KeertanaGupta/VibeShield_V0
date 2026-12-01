@@ -51,10 +51,23 @@ function ScanDetail({ id }: { id: string }) {
   return (
     <>
       <PageHeader title={`Scan #${scan.id}`} back={{ href: `/projects/${scan.project}/`, label: scan.project_name }}>
-        {active && (
+        {active ? (
           <Button variant="secondary" onClick={cancel}>
             Cancel scan
           </Button>
+        ) : (
+          <>
+            {/* Feature 17: proof-backed reports */}
+            <a className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700" href={`/api/scans/${id}/report/`} target="_blank" rel="noreferrer">
+              Report (HTML)
+            </a>
+            <a className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700" href={`/api/scans/${id}/report/?output=pdf`}>
+              PDF
+            </a>
+            <a className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700" href={`/api/scans/${id}/report/?output=json&download=1`}>
+              JSON
+            </a>
+          </>
         )}
       </PageHeader>
 
