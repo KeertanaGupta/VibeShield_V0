@@ -168,10 +168,13 @@ def start(
         _ensure_networks(client)
         _ensure_image(client)
         has_lock = (workspace / "package-lock.json").is_file()
-        install = "npm ci" if has_lock else "npm install"
+        flags = "--no-audit --no-fund --loglevel=error"
+        # A patch may change package.json (dependency fix): `npm ci` then refuses the stale
+        # lockfile and `npm install` regenerates it (copied back below for the diff).
+        install = f"npm ci {flags} || npm install {flags}" if has_lock else f"npm install {flags}"
         build = client.containers.create(
             settings.SANDBOX_BASE_IMAGE,
-            command=["sh", "-c", f"{install} --no-audit --no-fund --loglevel=error"],
+            command=["sh", "-c", install],
             name=f"vs-sbx-{run.pk}-build",
             **_spec(run, network=settings.SANDBOX_BUILD_NETWORK, phase="build"),
         )
@@ -185,6 +188,8 @@ def start(
             raise SandboxError(f"dependency install timed out: {exc}") from exc
         if exit_code != 0:
             raise SandboxError(f"dependency install failed ({exit_code}):\n{_logs(build, 40)}")
+        if run.patch_id:
+            _copy_back_lockfile(build, workspace)
         snapshot = build.commit(
             repository="vibeshield-sbx",
             tag=f"run-{run.pk}",
@@ -208,6 +213,7 @@ def start(
             "port": port,
             "health_path": health_path,
             "sessions": {},
+            "snapshot": snapshot.id,
         }
         run.save()
         app.start()
@@ -227,6 +233,51 @@ def start(
         run.save()
         destroy(run)
         raise SandboxError(str(exc)) from exc
+
+
+def _copy_back_lockfile(container, workspace: Path) -> None:
+    """Bring a regenerated package-lock.json back into the patched workspace."""
+    try:
+        stream, _ = container.get_archive("/app/package-lock.json")
+    except Exception:
+        return
+    data = io.BytesIO(b"".join(stream))
+    with tarfile.open(fileobj=data) as tar:
+        member = tar.getmember("package-lock.json")
+        if member.isfile() and member.size < 20_000_000:
+            content = tar.extractfile(member).read()
+            (workspace / "package-lock.json").write_bytes(content)
+
+
+def run_command(run: SandboxRun, argv: list[str], *, timeout: int, label: str) -> dict:
+    """Run a one-off command (e.g. `npm test`) in a fresh container from the run's snapshot,
+    on the internal network, with the same locked-down spec. Never reaches the internet."""
+    client = docker_client()
+    snapshot = (run.runtime or {}).get("snapshot")
+    if not snapshot:
+        raise SandboxError("sandbox has no snapshot to run commands from")
+    spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase=label)
+    spec["environment"] = {**spec["environment"], "CI": "true", "NODE_ENV": "test"}
+    container = client.containers.create(
+        snapshot, command=argv, name=f"vs-sbx-{run.pk}-{label}", **spec
+    )
+    started = time.monotonic()
+    try:
+        container.start()
+        try:
+            exit_code = container.wait(timeout=timeout)["StatusCode"]
+            timed_out = False
+        except Exception:
+            exit_code, timed_out = None, True
+        output = _logs(container, 400)[-20_000:]
+    finally:
+        container.remove(force=True)
+    return {
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "output": output,
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
 
 
 def destroy(run: SandboxRun) -> SandboxRun:

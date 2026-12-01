@@ -18,8 +18,8 @@ Updated at the end of every feature. The build order follows design doc §19.
 | 3, 5 | Mapper Agent, Security Analyzer Agent | ✅ Done 2026-12-02 |
 | 6 | Investigation Agent | ✅ Done 2026-12-02 |
 | 7 | Docker sandbox + Validation Agent | ✅ Done 2026-12-02 |
-| 8, 9 | Remediation Agent, Test/Verification Agent | ⏭ Next |
-| 10 | Human approval + GitHub PR | |
+| 8, 9 | Remediation Agent, Test/Verification Agent | ✅ Done 2026-12-02 |
+| 10 | Human approval + GitHub PR | ⏭ Next |
 | 15 | Dashboard pages (alongside each feature) | |
 | ★ | Milestone: end-to-end broken access control slice | |
 | … | Remaining categories, 17 Reports, 19 AI memory, 20 Benchmark | |
@@ -197,6 +197,25 @@ Updated at the end of every feature. The build order follows design doc §19.
   - `admin-portal`: alice (role `user`) → `GET /api/admin/users` returned 200.
   - 0 containers or images were left behind.
 - **Verified:** **197 tests** pass (195 unit tests, plus 2 real-Docker tests run in `worker-sandbox` with `pytest -m sandbox`). ruff is clean. The isolation probe is described in D-034.
+
+## Features 8 + 9: Remediation Agent and Test/Verification Agent
+- **Tools:**
+  - `create_patch`: structured edits → git diff → `Patch` vN.
+  - `apply_patch_to_workspace`: an isolated copy.
+  - `generate_diff`: the final diff, including the regenerated lockfile.
+  - `run_unit_tests` and `run_integration_tests`: run in the sandbox.
+  - `run_security_regression`: replays the exploit, or re-scans.
+- **Remediation Agent (`GENERATE_PATCH`):** context is the finding, the code, the exploit, the fix hint and the previous attempt's feedback, plus deterministic `suggested_edits`. The LLM reads code and calls `create_patch`.
+- **Test/Verification Agent (D-011):**
+  - `RUN_TESTS`: apply the patch, start the sandbox, run the tests, run the regression check, always stop the sandbox, and record `TestRun` rows.
+  - `RECORD_VERIFICATION`: a deterministic verdict; marks the patch `tested_ok` or `tested_failed`, stores the final diff, and records `after_fix` evidence.
+- **Live closed loop** (real Docker, mock LLM, 3 benchmarks):
+  - **6 of 7 vulnerabilities were fixed and verified, then stopped at human review.**
+  - `orders-idor` IDOR: exploit **200 → 403**, unit tests 6/6. The fix is a one-line ownership check.
+  - lodash: 4.17.15 → 4.18.1, with the lockfile regenerated in the sandbox.
+  - Secrets moved to environment variables, SQL injection parameterized, admin route given `requireAdmin`.
+  - The forged-token flaw ended as `fix_failed` (no heuristic exists; it needs a real LLM).
+- **Verified:** 213 unit tests plus 2 real-Docker tests pass. ruff is clean.
 
 ## Known issues / notes
 - **To connect a real GitHub repository**, Keertana adds a fine-grained token to `.env` as `GITHUB_TOKEN`; `.env.example` explains which permissions it needs. Then run `docker compose up -d`.

@@ -1,0 +1,233 @@
+"""Deterministic fix suggestions for common vibe-coding mistakes (Feature 8).
+
+They are offered to the Remediation Agent as `suggested_edits` (the LLM may accept, change or
+ignore them) and are what the mock provider applies in offline runs. Each returns structured
+edits for `create_patch` (exact find -> replace), or None when no safe heuristic applies.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from pathlib import Path
+
+
+def _read(workspace: Path, rel: str) -> str | None:
+    path = workspace / rel
+    return path.read_text(encoding="utf-8") if rel and path.is_file() else None
+
+
+def _indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
+# --- broken access control --------------------------------------------------------------------
+
+NOT_FOUND = re.compile(r"^\s*if \(!(\w+)\) return res\.status\(404\)[^\n]*$")
+
+
+def fix_object_level(finding, workspace: Path) -> dict | None:
+    text = _read(workspace, finding.file_path)
+    if text is None or not finding.start_line:
+        return None
+    lines = text.splitlines()
+    window = range(finding.start_line - 1, min(finding.start_line + 30, len(lines)))
+    for index in window:
+        match = NOT_FOUND.match(lines[index])
+        if not match or index == 0:
+            continue
+        record = match.group(1)
+        fields = Counter(re.findall(r"\.(userId|user_id|ownerId|owner_id)\b", text))
+        owner_field = fields.most_common(1)[0][0] if fields else "userId"
+        block = "\n".join(lines[index - 1 : index + 1])
+        check = (
+            f"{_indent(lines[index])}if ({record}.{owner_field} !== req.user.id) "
+            'return res.status(403).json({ error: "forbidden" });'
+        )
+        return {
+            "edits": [{"path": finding.file_path, "find": block, "replace": f"{block}\n{check}"}],
+            "rationale": f"Return 403 unless the {record} belongs to the logged-in user "
+            f"(server-side ownership check on {owner_field}).",
+        }
+    return None
+
+
+def fix_function_level(finding, workspace: Path) -> dict | None:
+    text = _read(workspace, finding.file_path)
+    if text is None or not finding.start_line:
+        return None
+    guard = re.search(
+        r"function\s+(require(?:Admin|Role)\w*)\s*\(|const\s+(require(?:Admin|Role)\w*)\s*=", text
+    )
+    if guard is None:
+        return None
+    name = guard.group(1) or guard.group(2)
+    line = text.splitlines()[finding.start_line - 1]
+    login = re.search(r"\b(require\w*|authenticate\w*|ensure\w*)\s*,", line)
+    if login is None or name in line:
+        return None
+    fixed = line.replace(f"{login.group(1)},", f"{login.group(1)}, {name},", 1)
+    return {
+        "edits": [{"path": finding.file_path, "find": line, "replace": fixed}],
+        "rationale": f"Add the existing `{name}` middleware so only admins can call "
+        f"{finding.http_method} {finding.route}.",
+    }
+
+
+# --- injection --------------------------------------------------------------------------------
+
+LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
+
+
+def _split_concat(expression: str) -> list[tuple[str, str]]:
+    """Split `"a" + x + "b"` into [("lit","a"), ("expr","x"), ("lit","b")]."""
+    parts, buffer, i = [], "", 0
+    while i < len(expression):
+        char = expression[i]
+        if char in "\"'":
+            match = LITERAL.match(expression, i)
+            if match is None:
+                return []
+            if buffer.strip():
+                parts.append(("expr", buffer.strip()))
+            buffer = ""
+            parts.append(("lit", match.group(0)[1:-1]))
+            i = match.end()
+            continue
+        if char == "+":
+            if buffer.strip():
+                parts.append(("expr", buffer.strip()))
+            buffer = ""
+        else:
+            buffer += char
+        i += 1
+    if buffer.strip():
+        parts.append(("expr", buffer.strip()))
+    return parts
+
+
+def fix_sql_concat(finding, workspace: Path) -> dict | None:
+    text = _read(workspace, finding.file_path)
+    if text is None:
+        return None
+    statement = re.search(
+        r"(?P<indent>[ \t]*)const (?P<var>\w+) =\s*(?P<expr>[^;]*?\+[^;]*?);", text
+    )
+    if statement is None or "SELECT" not in statement["expr"].upper():
+        return None
+    parts = _split_concat(statement["expr"])
+    if not parts:
+        return None
+    template, params = "", []
+    for index, (kind, value) in enumerate(parts):
+        if kind == "lit":
+            template += value
+            continue
+        nxt = parts[index + 1][1] if index + 1 < len(parts) and parts[index + 1][0] == "lit" else ""
+        prefix = suffix = ""
+        if template.endswith("'%") and nxt.startswith("%'"):
+            template, prefix, suffix = template[:-2], "%", "%"
+            parts[index + 1] = ("lit", nxt[2:])
+        elif template.endswith("'") and nxt.startswith("'"):
+            template = template[:-1]
+            parts[index + 1] = ("lit", nxt[1:])
+        template += "?"
+        params.append(f"`{prefix}${{{value}}}{suffix}`" if prefix else value)
+    var = statement["var"]
+    call = re.search(rf"\.prepare\({var}\)\.(all|get|run)\(\)", text)
+    if call is None:
+        return None
+    indent = statement["indent"]
+    replacement = (
+        f'{indent}const {var} = "{template}";\n{indent}const params = [{", ".join(params)}];'
+    )
+    return {
+        "edits": [
+            {"path": finding.file_path, "find": statement.group(0), "replace": replacement},
+            {
+                "path": finding.file_path,
+                "find": call.group(0),
+                "replace": f".prepare({var}).{call.group(1)}(...params)",
+            },
+        ],
+        "rationale": "Use a parameterised query: user input is bound as a value instead of "
+        "being concatenated into the SQL text.",
+    }
+
+
+# --- exposed secrets --------------------------------------------------------------------------
+
+
+def _env_name(key: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", key).upper().replace("-", "_")
+
+
+def fix_secret(finding, workspace: Path) -> dict | None:
+    text = _read(workspace, finding.file_path)
+    if text is None or not finding.start_line:
+        return None
+    line = text.splitlines()[finding.start_line - 1]
+    match = re.search(r"""["']?(\w+)["']?\s*[:=]\s*(["'])([^"']{8,})\2""", line)
+    if match is None:
+        return None
+    key, quote, _secret = match.groups()
+    env = _env_name(key)
+    if finding.file_path.endswith(".json"):
+        fixed = line.replace(f"{quote}{match.group(3)}{quote}", '""', 1)
+        edits = [{"path": finding.file_path, "find": line, "replace": fixed}]
+        if not (workspace / ".env.example").exists():
+            edits.append(
+                {
+                    "path": ".env.example",
+                    "find": None,
+                    "replace": f"# Set real values in the environment, never in git.\n{env}=\n",
+                }
+            )
+        rationale = (
+            f"Remove the committed {key} from {finding.file_path}; provide it through "
+            f"the {env} environment variable and rotate the leaked value."
+        )
+    else:
+        fixed = line.replace(f"{quote}{match.group(3)}{quote}", f"process.env.{env}", 1)
+        edits = [{"path": finding.file_path, "find": line, "replace": fixed}]
+        rationale = (
+            f"Read {key} from the {env} environment variable instead of hardcoding it; "
+            "rotate the leaked value."
+        )
+    return {"edits": edits, "rationale": rationale}
+
+
+# --- vulnerable dependencies ------------------------------------------------------------------
+
+
+def fix_dependency(finding, workspace: Path) -> dict | None:
+    evidence = finding.evidence.filter(kind="scanner_output").first()
+    extra = (evidence.content if evidence else {}).get("extra") or {}
+    package, target = extra.get("package"), extra.get("recommended_version")
+    text = _read(workspace, "package.json")
+    if not (package and target and text):
+        return None
+    match = re.search(rf'"{re.escape(package)}"\s*:\s*"[~^]?[\d.]+[^"]*"', text)
+    if match is None:
+        return None
+    return {
+        "edits": [
+            {"path": "package.json", "find": match.group(0), "replace": f'"{package}": "^{target}"'}
+        ],
+        "rationale": f"Upgrade {package} to {target} or later, which fixes "
+        f"{len(extra.get('advisories', []))} known advisories.",
+    }
+
+
+def suggest(finding, workspace: Path) -> dict | None:
+    if finding.category == "broken_access_control":
+        if ":" in (finding.route or ""):
+            return fix_object_level(finding, workspace)
+        return fix_function_level(finding, workspace)
+    if finding.category == "injection":
+        return fix_sql_concat(finding, workspace)
+    if finding.category == "exposed_secret":
+        return fix_secret(finding, workspace)
+    if finding.category == "vulnerable_dependency":
+        return fix_dependency(finding, workspace)
+    return None  # auth weaknesses need a real design change -> LLM

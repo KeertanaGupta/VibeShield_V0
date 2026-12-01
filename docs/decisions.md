@@ -265,3 +265,13 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - The LLM may then try more requests, but an LLM "confirmed" counts only if its `regression_check` replays as vulnerable.
   - Each confirmation produces a replayable regression check, which Feature 9 re-runs after the fix.
 - **Benchmark test accounts:** connecting a local benchmark copies only `test_users` and `login` from its `ground_truth.json` into the project's scan settings. These are the same accounts its README documents, and the vulnerabilities themselves are never read.
+
+## D-035 — Patch format, verification verdict and offline heuristics
+- **Date:** 2026-12-02 · **Status:** Accepted
+- **Decision:**
+  - **Patch format:** patches are structured edits (each edit's `find` must match exactly once, or `find: null` creates a file). `create_patch` applies them to a temporary copy and lets git produce the diff, so models never hand-write diffs. Paths can't escape the workspace, touch `.git` or `node_modules`, or follow symlinks.
+  - **Testing:** the patch is applied to `/workspaces/scan-<id>/patched-<patch>`. The app is started in the sandbox from there; if the lockfile is stale, `npm install` regenerates it and the new lockfile is copied back into the diff. `npm test` (and `test:integration` if present) runs in a fresh container on the internal network.
+  - **Security regression:** replays the stored exploit for runtime categories, or re-scans the patched code with gitleaks or osv-scanner for static ones.
+  - **Verdict:** "fixed" only if the app starts, the tests pass, and the exploit or finding is gone (design doc Feature 9).
+  - **Heuristic fixes:** deterministic fixes for IDOR ownership checks, missing role middleware, string-built SQL, hard-coded secrets and dependency bumps. They're given to the LLM as `suggested_edits`, and the mock provider applies them as-is. Forgeable-token and other design-level auth flaws have no heuristic and need a real LLM.
+- **Reason:** Results are reproducible offline, and the verdict is honest.

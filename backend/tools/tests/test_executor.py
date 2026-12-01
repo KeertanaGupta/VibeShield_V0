@@ -49,8 +49,12 @@ def test_llm_agents_can_never_call_github_tools(task):
         assert result.status == "denied"
 
 
-def test_unimplemented_tool_is_denied_as_not_enabled(task):
-    result = execute_tool("create_patch", {}, caller="remediation", agent_task=task)
+def test_unimplemented_tool_is_denied_as_not_enabled(monkeypatch, task):
+    unimplemented = ToolSpec(
+        name="read_file", category="repository", description="", args_model=ToolArgs, func=None
+    )
+    monkeypatch.setattr(executor_module, "get_spec", lambda name: unimplemented)
+    result = execute_tool("read_file", {}, caller="investigation", agent_task=task)
     assert result.status == "denied"
     assert "not enabled" in only_execution().denial_reason
 
