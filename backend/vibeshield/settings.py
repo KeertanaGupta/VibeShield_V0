@@ -118,6 +118,12 @@ CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_ACCEPT_CONTENT = ["json"]
 
+# --- Workspaces: per-scan repository clones (volume shared by backend and workers) ---
+WORKSPACES_ROOT = Path(env("WORKSPACES_ROOT", "/workspaces"))
+
+# --- Tool Executor (Feature 12) ---
+TOOL_OUTPUT_MAX_BYTES = 64_000  # stored in ToolExecution.output; larger outputs are truncated
+
 # --- LLM Gateway / embeddings (D-003, D-004) — used from Feature 16 on ---
 LLM_PROVIDER = env("LLM_PROVIDER", "mock")
 LLM_MODEL = env("LLM_MODEL", "")

@@ -8,8 +8,8 @@ Updated at the end of every feature. The build order follows design doc §19.
 |---|---|---|
 | A | Design: decisions, architecture, CLAUDE.md | ✅ Approved 2026-12-02 |
 | 0 | Foundation: Compose, Django + 8 apps + 17 models, Celery + 6 queues, Next.js | ✅ Done 2026-12-02 |
-| 12 + 14 | Tool Executor with audit logging | ⏭ Next |
-| 16 | LLM Gateway | |
+| 12 + 14 | Tool Executor with audit logging | ✅ Done 2026-12-02 |
+| 16 | LLM Gateway | ⏭ Next |
 | 13 | Async queues + scan lifecycle API | |
 | 11 | Agent Orchestrator | |
 | 2, 1 | Authentication; Projects + GitHub repository connection | |
@@ -42,6 +42,25 @@ Updated at the end of every feature. The build order follows design doc §19.
 - `manage.py check_queues`: all 6 queues answered. `validation_queue` and `testing_queue` were answered by `worker-sandbox`, and the other four by `worker-core`.
 - `GET /api/health/` returns `{"database":"ok","redis":"ok"}`, both directly on :8000 and through the Next.js proxy on :3000.
 - http://localhost:3000 shows "Backend: healthy". Frontend `eslint` and `tsc --noEmit` are clean.
+
+## Feature 12 + 14: Tool Executor and audit trail
+- `tools/registry.py`:
+  - The catalog of all 23 tools from design doc §11, each with a Pydantic argument model that rejects unknown arguments.
+  - Tools are attached with `@tool(...)`. Tools that aren't implemented yet are registered **disabled**.
+- `tools/permissions.py`: the per-agent whitelist (architecture §7.2). GitHub tools are system-only.
+- `tools/sync.py`: mirrors the registry and whitelist into the `Tool` and `Agent` tables after every `migrate` (also `manage.py sync_tools`).
+- `tools/executor.py`: `execute_tool(name, args, caller=..., agent_task=...)` runs the full pipeline:
+  - The tool exists and is enabled. A disabled `Tool` row works as an admin kill switch.
+  - The caller is on the whitelist.
+  - The arguments match the schema.
+  - Guards pass. `resolve_in_workspace` blocks absolute paths, `..` and symlink escapes.
+  - Approval-gated tools need an approved `Approval`.
+  - The tool then runs. Any exception is recorded instead of crashing the agent loop.
+  - **Every call, including denied ones, writes one `ToolExecution` row**: tool name, caller, arguments, status, reason, output (truncated at 64 KB), sha256, duration and error.
+- The workspace and scan come from the AgentTask, never from LLM arguments.
+- Repository tools are implemented: `list_files`, `read_file`, `search_code` (text mode; semantic mode comes with Feature 6) and `inspect_git_diff` (commit refs only, fixed argv, no shell).
+- Added a `workspaces` volume (`/workspaces/scan-<id>/repo`), git in the backend image and a read-only audit view in the admin.
+- **Verified:** **63 passed**, ruff clean. The tests cover unknown, non-whitelisted, disabled and invalid-argument calls, path and symlink escapes, failure, timeout, truncation, and the approval gate (missing, rejected and approved).
 
 ## Known issues / notes
 - The docker-socket-proxy is not added yet; it comes with Feature 7. Nothing can reach Docker yet.

@@ -55,9 +55,9 @@ def graph(db):
         cwe_id="CWE-639",
         source="semgrep",
     )
-    agent = Agent.objects.create(key="validation", name="Validation Agent")
-    tool = Tool.objects.create(name="send_http_request", category="runtime")
-    agent.allowed_tools.add(tool)
+    # Agents and tools are synced from the code registry after migrate.
+    agent = Agent.objects.get(key="validation")
+    tool = Tool.objects.get(name="send_http_request")
     task = AgentTask.objects.create(
         scan=scan,
         finding=finding,
@@ -69,7 +69,12 @@ def graph(db):
     )
     run = AgentRun.objects.create(task=task, attempt_no=1, llm_provider="mock")
     execution = ToolExecution.objects.create(
-        tool=tool, agent_task=task, agent_run=run, caller="validation", status="succeeded"
+        tool=tool,
+        tool_name=tool.name,
+        agent_task=task,
+        agent_run=run,
+        caller="validation",
+        status="succeeded",
     )
     Evidence.objects.create(
         finding=finding,

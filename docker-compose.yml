@@ -8,6 +8,7 @@ x-backend-common: &backend-common
   env_file: .env
   volumes:
     - ./backend:/app
+    - workspaces:/workspaces
   depends_on:
     postgres:
       condition: service_healthy
@@ -83,3 +84,4 @@ networks:
 
 volumes:
   pgdata:
+  workspaces:

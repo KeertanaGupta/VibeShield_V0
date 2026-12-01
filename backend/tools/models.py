@@ -42,7 +42,11 @@ class ToolExecution(TrackedExecution):
     Links use SET_NULL/PROTECT so the audit trail outlives the records it describes.
     """
 
-    tool = models.ForeignKey(Tool, on_delete=models.PROTECT, related_name="executions")
+    # Null when the requested tool does not exist; `tool_name` always records what was asked.
+    tool = models.ForeignKey(
+        Tool, null=True, blank=True, on_delete=models.PROTECT, related_name="executions"
+    )
+    tool_name = models.CharField(max_length=100, default="")
     agent_task = models.ForeignKey(
         "agents.AgentTask",
         null=True,
@@ -71,4 +75,4 @@ class ToolExecution(TrackedExecution):
         indexes = [models.Index(fields=["agent_task", "created_at"])]
 
     def __str__(self) -> str:
-        return f"TE-{self.pk} {self.caller}:{self.tool_id} {self.status}"
+        return f"TE-{self.pk} {self.caller}:{self.tool_name} {self.status}"
