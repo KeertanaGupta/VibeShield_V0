@@ -9,7 +9,7 @@ select = ["E", "F", "I", "B", "UP", "DJ"]
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "vibeshield.settings"
 python_files = ["test_*.py"]
-addopts = "-ra --strict-markers"
+addopts = "-ra --strict-markers -m 'not sandbox'"
 markers = [
     "sandbox: tests that need Docker (run separately, from Feature 7 on)",
 ]

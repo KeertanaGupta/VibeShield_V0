@@ -62,7 +62,10 @@ Docker Compose is the only way to run the stack; there is no Makefile (D-010). D
 ```powershell
 docker compose up -d --build
 docker compose exec backend python manage.py migrate
-docker compose exec backend pytest
+docker compose exec backend pytest                      # everything except Docker tests
+docker compose exec worker-sandbox pytest -m sandbox    # real-Docker sandbox tests
+docker compose exec backend python manage.py seed_dev_user --github-username <you>
+docker compose exec backend python manage.py scan_benchmark orders-idor   # full live scan
 docker compose exec backend ruff check .
 docker compose exec frontend npm run lint
 docker compose down

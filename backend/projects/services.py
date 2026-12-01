@@ -72,6 +72,33 @@ def connect_github_repository(project: Project, user, repository: str) -> Reposi
     return repo
 
 
+def _apply_benchmark_test_accounts(project: Project, benchmark: str) -> None:
+    """Benchmarks document their seeded TEST users (README); configure them for validation.
+
+    Only the users and the login endpoint are read from ground_truth.json — never the
+    vulnerabilities — so the benchmark stays a fair test.
+    """
+    import json
+
+    truth_path = Path(settings.BENCHMARKS_ROOT) / benchmark / "ground_truth.json"
+    if not truth_path.is_file():
+        return
+    truth = json.loads(truth_path.read_text(encoding="utf-8"))
+    login = truth.get("login", {})
+    current = clean_scan_settings(project.scan_settings)
+    current["test_accounts"] = {
+        "login_path": login.get("path", "/api/login"),
+        "token_field": login.get("token_field", "token"),
+        "scheme": login.get("scheme", "Bearer"),
+        "users": [
+            {"username": u["username"], "password": u["password"], "role": u.get("role", "user")}
+            for u in truth.get("test_users", [])
+        ][:5],
+    }
+    project.scan_settings = clean_scan_settings(current)
+    project.save(update_fields=["scan_settings", "updated_at"])
+
+
 @transaction.atomic
 def connect_local_benchmark(project: Project, user, benchmark: str) -> Repository:
     """Benchmark apps live in this repository, which the user owns (D-031)."""
@@ -80,6 +107,7 @@ def connect_local_benchmark(project: Project, user, benchmark: str) -> Repositor
     names = {b["name"] for b in list_benchmarks()}
     if benchmark not in names:
         raise ValidationError({"benchmark": f"Unknown benchmark app: {benchmark!r}"})
+    _apply_benchmark_test_accounts(project, benchmark)
     repo, _ = Repository.objects.update_or_create(
         project=project,
         defaults={

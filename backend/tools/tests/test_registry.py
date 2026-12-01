@@ -34,7 +34,7 @@ def test_sync_creates_tools_and_agent_whitelists():
     sync_tools_and_agents()
     assert Tool.objects.count() == 23
     assert Tool.objects.get(name="read_file").enabled
-    assert not Tool.objects.get(name="start_sandbox").enabled
+    assert not Tool.objects.get(name="create_patch").enabled
     assert Agent.objects.count() == 6
     validation = Agent.objects.get(key="validation")
     assert set(validation.allowed_tools.values_list("name", flat=True)) == set(

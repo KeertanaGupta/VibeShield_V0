@@ -31,6 +31,8 @@ class TestAccounts(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     login_path: str = Field(default="/api/login", max_length=200, pattern=r"^/")
+    token_field: str = Field(default="token", max_length=50, pattern=r"^[A-Za-z0-9_.]+$")
+    scheme: str = Field(default="Bearer", max_length=20, pattern=r"^[A-Za-z]+$")
     users: list[TestUser] = Field(default_factory=list, max_length=5)
 
 

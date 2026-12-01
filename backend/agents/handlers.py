@@ -20,6 +20,7 @@ HANDLER_MODULES: list[str] = [
     "agents.definitions.mapper",  # MAP_APPLICATION (Feature 3)
     "agents.definitions.security_analyzer",  # ANALYZE_FINDINGS (Feature 5)
     "agents.definitions.investigation",  # INVESTIGATE_FINDING (Feature 6)
+    "agents.definitions.validation",  # VALIDATE_FINDING (Feature 7)
 ]
 
 _HANDLERS: dict[str, Handler] = {}

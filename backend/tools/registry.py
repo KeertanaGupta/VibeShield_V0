@@ -145,7 +145,7 @@ def tool(
 
 def _load_implementations() -> None:
     # Importing the modules runs their @tool decorators.
-    from tools.impl import application, repository, security  # noqa: F401
+    from tools.impl import application, repository, runtime, security  # noqa: F401
 
 
 def get_registry() -> dict[str, ToolSpec]:

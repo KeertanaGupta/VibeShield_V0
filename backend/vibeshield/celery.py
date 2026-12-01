@@ -17,3 +17,19 @@ def sync_tool_registry(**kwargs):
     from tools.sync import sync_tools_and_agents
 
     sync_tools_and_agents()
+
+
+@worker_ready.connect
+def reap_sandboxes(**kwargs):
+    """On the sandbox worker only: destroy any sandbox left over from a crash (D-007)."""
+    if not os.environ.get("DOCKER_HOST"):
+        return
+    import logging
+
+    from sandbox.lifecycle import reap_orphans
+
+    try:
+        removed = reap_orphans()
+        logging.getLogger(__name__).info("Reaped %s orphan sandbox container(s)", removed)
+    except Exception:
+        logging.getLogger(__name__).exception("Sandbox reaper failed")

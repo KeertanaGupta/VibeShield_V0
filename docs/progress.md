@@ -17,8 +17,8 @@ Updated at the end of every feature. The build order follows design doc §19.
 | 4 | Static scanners | ✅ Done 2026-12-02 |
 | 3, 5 | Mapper Agent, Security Analyzer Agent | ✅ Done 2026-12-02 |
 | 6 | Investigation Agent | ✅ Done 2026-12-02 |
-| 7 | Docker sandbox + Validation Agent | ⏭ Next |
-| 8, 9 | Remediation Agent, Test/Verification Agent | |
+| 7 | Docker sandbox + Validation Agent | ✅ Done 2026-12-02 |
+| 8, 9 | Remediation Agent, Test/Verification Agent | ⏭ Next |
 | 10 | Human approval + GitHub PR | |
 | 15 | Dashboard pages (alongside each feature) | |
 | ★ | Milestone: end-to-end broken access control slice | |
@@ -177,6 +177,26 @@ Updated at the end of every feature. The build order follows design doc §19.
 - **Verified:**
   - **176 passed** (`git log` has the commit).
   - **Live scan through Celery** on `orders-idor`: IDOR was investigated as supported and sent to `VALIDATE_FINDING`. The secret and lodash findings were confirmed from static evidence and sent to `GENERATE_PATCH`. Those steps come in Features 7 and 8.
+
+## Feature 7: Docker sandbox and Validation Agent
+- `docker-proxy` (filtered Docker API) runs on its own internal network, and only `worker-sandbox` can reach it.
+- **Lifecycle** (`sandbox/lifecycle.py`): build, snapshot, run on the internal network, health check, destroy, plus a reaper on start-up. Details are in D-034.
+- **Runtime tools:**
+  - `start_sandbox`: idempotent per task.
+  - `send_http_request`: path only, with a header allowlist and no CR/LF. Sessions come from `as_user` and are injected and redacted by the tool.
+  - `read_sandbox_logs` and `stop_sandbox`.
+  - Whitelisted only for `validation` and `test_verification`.
+- **Validation Agent:**
+  - Starts the sandbox, runs a deterministic playbook, then lets the LLM try more. Any LLM claim must replay.
+  - The sandbox is stopped in a `finally` block.
+  - Every request and response is stored as `http_exchange` evidence (phase `before_fix`).
+  - The output includes a replayable `regression_check`.
+- **Live results (real Docker, mock LLM):** every runtime ground-truth vulnerability was **confirmed**:
+  - `orders-idor`: alice → `GET /api/orders/201` returned bob's order (200).
+  - `notes-sqli`: SQL injection in `/api/notes/search?q=`, and the forged base64 token was accepted.
+  - `admin-portal`: alice (role `user`) → `GET /api/admin/users` returned 200.
+  - 0 containers or images were left behind.
+- **Verified:** **197 tests** pass (195 unit tests, plus 2 real-Docker tests run in `worker-sandbox` with `pytest -m sandbox`). ruff is clean. The isolation probe is described in D-034.
 
 ## Known issues / notes
 - **To connect a real GitHub repository**, Keertana adds a fine-grained token to `.env` as `GITHUB_TOKEN`; `.env.example` explains which permissions it needs. Then run `docker compose up -d`.

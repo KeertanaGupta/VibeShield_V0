@@ -1,6 +1,7 @@
 # VibeShield local stack (architecture §2).
-# Postgres and Redis are not published to the host. The docker-socket-proxy and the
-# sandbox network are added in Feature 7; until then nothing can reach Docker.
+# Postgres and Redis are not published to the host. Only worker-sandbox can reach Docker, and
+# only through the filtered docker-socket-proxy (D-007). Sandboxed apps run on an internal
+# network with no internet access (D-015).
 
 x-backend-common: &backend-common
   build: ./backend
@@ -60,12 +61,60 @@ services:
       celery -A vibeshield worker -n core@%h --loglevel=INFO --concurrency=2
       -Q scan_queue,analysis_queue,investigation_queue,remediation_queue
 
-  # The only worker that will reach Docker (via docker-socket-proxy, Feature 7, D-007).
+  # The only worker that reaches Docker (via docker-socket-proxy, D-007). It joins the internal
+  # sandbox network so send_http_request can reach the app under test — and nothing else does.
   worker-sandbox:
     <<: *backend-common
     command: >
       celery -A vibeshield worker -n sandbox@%h --loglevel=INFO --concurrency=1
       -Q validation_queue,testing_queue
+    environment:
+      DOCKER_HOST: tcp://docker-proxy:2375
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      docker-proxy:
+        condition: service_started
+    networks: [core, dockerproxy, sandbox_run]
+
+  # Filtered Docker API: containers, images, networks, commit, start/stop only.
+  # No exec, build, volumes, swarm, secrets, system or plugins.
+  docker-proxy:
+    # tecnativa/docker-socket-proxy 3.4 (HAProxy 3.4), pinned by digest for reproducibility.
+    image: tecnativa/docker-socket-proxy@sha256:027f9fa5ee70be5836eeaa10ce889d7a83f34a8db16a7f412818b92997e0beab
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      COMMIT: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 0
+      PING: 1
+      VERSION: 1
+      INFO: 0
+      EXEC: 0
+      BUILD: 0
+      VOLUMES: 0
+      SWARM: 0
+      SERVICES: 0
+      TASKS: 0
+      SECRETS: 0
+      CONFIGS: 0
+      PLUGINS: 0
+      SYSTEM: 0
+      AUTH: 0
+      DISTRIBUTION: 0
+      SESSION: 0
+      EVENTS: 0
+      NODES: 0
+      LOG_LEVEL: warning
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [dockerproxy]
 
   frontend:
     build: ./frontend
@@ -83,6 +132,12 @@ services:
 
 networks:
   core:
+  dockerproxy:
+    internal: true
+  # Sandboxed target apps run here: no route to the internet or to core services (D-015).
+  sandbox_run:
+    name: vibeshield_sandbox_run
+    internal: true
 
 volumes:
   pgdata:

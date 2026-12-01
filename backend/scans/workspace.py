@@ -15,3 +15,8 @@ def scan_dir(scan_id: int) -> Path:
 
 def repo_dir(scan_id: int) -> Path:
     return scan_dir(scan_id) / "repo"
+
+
+def patched_dir(scan_id: int, patch_id: int) -> Path:
+    """Isolated copy of the repository with one patch applied (Feature 9)."""
+    return scan_dir(scan_id) / f"patched-{int(patch_id)}"

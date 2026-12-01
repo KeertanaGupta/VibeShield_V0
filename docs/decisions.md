@@ -246,3 +246,22 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - **Taxonomy:** `findings/taxonomy.py` maps every finding to a CWE and OWASP 2021 category. Hard-coded credentials map to A07:2021 (CWE-798), and vulnerable components to A06:2021.
   - **Benchmarks:** the apps use Express 5.3.0, so the only dependency advisories found are the planted ones.
 - **Reason:** Results are reproducible and offline, and nothing sensitive leaves the machine. The custom rules target the mistakes AI-written Express apps most often make.
+
+## D-034 — Sandbox implementation details
+- **Date:** 2026-12-02 · **Status:** Accepted
+- **Proxy:** `tecnativa/docker-socket-proxy` 3.4, pinned by digest. The project publishes images under HAProxy-version tags, not release tags.
+  - **Allowed:** CONTAINERS, IMAGES, NETWORKS, COMMIT, POST, START, STOP and PING.
+  - **Blocked:** everything else, including EXEC, BUILD, VOLUMES, SWARM, SECRETS, SYSTEM and PLUGINS.
+  - `exec_create` is technically allowed because it falls under CONTAINERS, but `/exec/*/start` is blocked (verified: 403), so nothing can run inside other containers.
+- **Phases:**
+  - **Build:** `npm ci` (or `npm install` if there is no lockfile) in a base `node:24-alpine` container on the egress-only `vibeshield_sandbox_build` network. The workspace is copied in with `put_archive`, without `.git`, `node_modules` or symlinks.
+  - **Snapshot:** `docker commit` to a throwaway image.
+  - **Run:** the app runs from the snapshot on the internal `vibeshield_sandbox_run` network, which only `worker-sandbox` shares.
+  - **Destroy:** containers and the snapshot are always removed. The reaper runs again when the sandbox worker starts.
+- **Container spec:** one fixed spec. User 1000, no privileges, `cap_drop ALL`, no-new-privileges, 1 CPU, 1 GB of memory, 256 PIDs, a 128 MB tmpfs for `/tmp`, init, no mounts, ports or devices.
+- **Isolation (verified):** from the run network, the internet, Postgres, Redis, the Docker proxy and the backend are unreachable, and `worker-core` cannot resolve the proxy.
+- **Validation:**
+  - A deterministic exploit playbook runs first: IDOR, missing role check, SQL injection, or missing or forged authentication.
+  - The LLM may then try more requests, but an LLM "confirmed" counts only if its `regression_check` replays as vulnerable.
+  - Each confirmation produces a replayable regression check, which Feature 9 re-runs after the fix.
+- **Benchmark test accounts:** connecting a local benchmark copies only `test_users` and `login` from its `ground_truth.json` into the project's scan settings. These are the same accounts its README documents, and the vulnerabilities themselves are never read.

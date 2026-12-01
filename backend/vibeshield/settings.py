@@ -146,6 +146,20 @@ OSV_OFFLINE = env_bool("OSV_OFFLINE", True)
 OSV_DB_PATH = Path(env("OSV_DB_PATH", "/var/cache/vibeshield/osv"))
 OSV_DOWNLOAD_DB = env_bool("OSV_DOWNLOAD_DB", True)  # refresh the offline DB before scanning
 
+# --- Sandbox (Feature 7, D-007, D-015) ---
+SANDBOX_DOCKER_HOST = env("DOCKER_HOST", "tcp://docker-proxy:2375")
+SANDBOX_BASE_IMAGE = env("SANDBOX_BASE_IMAGE", "node:24-alpine")
+SANDBOX_BUILD_NETWORK = "vibeshield_sandbox_build"  # egress for the package registry only
+SANDBOX_RUN_NETWORK = "vibeshield_sandbox_run"  # internal: no internet, no core services
+SANDBOX_CPUS = 1.0
+SANDBOX_MEMORY_MB = 1024
+SANDBOX_PIDS = 256
+SANDBOX_BUILD_TIMEOUT = 300
+SANDBOX_HEALTH_TIMEOUT = 60
+SANDBOX_RUN_TIMEOUT = 600
+SANDBOX_HTTP_TIMEOUT = 10
+SANDBOX_HTTP_MAX_BODY = 20_000
+
 # --- Workspaces: per-scan repository clones (volume shared by backend and workers) ---
 WORKSPACES_ROOT = Path(env("WORKSPACES_ROOT", "/workspaces"))
 

@@ -50,7 +50,7 @@ def test_llm_agents_can_never_call_github_tools(task):
 
 
 def test_unimplemented_tool_is_denied_as_not_enabled(task):
-    result = execute_tool("start_sandbox", {}, caller="validation", agent_task=task)
+    result = execute_tool("create_patch", {}, caller="remediation", agent_task=task)
     assert result.status == "denied"
     assert "not enabled" in only_execution().denial_reason
 

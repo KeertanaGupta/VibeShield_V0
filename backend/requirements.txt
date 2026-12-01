@@ -5,3 +5,4 @@ psycopg[binary]==3.3.9
 pgvector==0.5.1
 pydantic==2.14.4
 anthropic==2.16.0
+docker==7.2.0

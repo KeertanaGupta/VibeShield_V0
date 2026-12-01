@@ -54,6 +54,8 @@ class SandboxRun(TrackedExecution):
     )
     exit_code = models.IntegerField(null=True, blank=True)
     logs_excerpt = models.TextField(blank=True)
+    # base_url, container name, port and test-user sessions for the running app (ephemeral).
+    runtime = models.JSONField(default=dict, blank=True)
     destroyed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
