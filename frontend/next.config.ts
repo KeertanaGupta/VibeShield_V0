@@ -5,8 +5,8 @@ import type { NextConfig } from "next";
 const backendUrl = process.env.BACKEND_INTERNAL_URL ?? "http://backend:8000";
 
 const nextConfig: NextConfig = {
-  cacheComponents: true,
-  partialPrefetching: true,
+  // The dashboard is client-rendered and polls the API (Feature 15), so Cache Components /
+  // partial prefetching (server prerendering) bring nothing here and are left off (D-036).
   // Django URLs end with "/"; keep them that way instead of Next.js stripping the slash.
   trailingSlash: true,
   async rewrites() {

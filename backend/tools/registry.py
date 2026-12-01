@@ -147,6 +147,7 @@ def _load_implementations() -> None:
     # Importing the modules runs their @tool decorators.
     from tools.impl import (  # noqa: F401
         application,
+        github,
         remediation,
         repository,
         runtime,

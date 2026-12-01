@@ -97,3 +97,57 @@ export type Finding = {
 };
 
 export type Benchmark = { name: string; title: string };
+
+export type Evidence = {
+  id: number;
+  kind: string;
+  supports: "for" | "against" | "neutral";
+  content: Record<string, unknown> & { summary?: string };
+  created_at: string;
+};
+
+export type Patch = {
+  id: number;
+  version: number;
+  status: string;
+  diff: string;
+  files_changed: string[];
+  rationale: string;
+};
+
+export type TestRunRow = {
+  id: number;
+  patch: number | null;
+  kind: string;
+  command: string;
+  status: string;
+  passed: boolean | null;
+  summary: Record<string, unknown>;
+};
+
+export type PullRequestRow = {
+  id: number;
+  branch_name: string;
+  number: number | null;
+  url: string;
+  status: string;
+  error: { message?: string } | null;
+};
+
+export type FindingDetail = Finding & {
+  project: number;
+  description: string;
+  evidence: Evidence[];
+  patches: Patch[];
+  test_runs: TestRunRow[];
+  approvals: { id: number; reviewer: string; decision: string; comment: string; created_at: string }[];
+  pull_requests: PullRequestRow[];
+  tasks: { id: number; type: string; status: string; attempt: number }[];
+  proof: {
+    exploit_request: { method?: string; path?: string; as_user?: string | null } | null;
+    status_before: number | null;
+    status_after: number | null;
+    regression: Record<string, unknown> | null;
+  } | null;
+  review_pending: boolean;
+};

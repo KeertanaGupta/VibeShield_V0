@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 
 import Shell from "@/components/shell";
 import { Button, Card, ErrorText, Input, Label, PageHeader, StatusBadge, timeAgo } from "@/components/ui";
@@ -160,7 +160,16 @@ function ProjectDetail({ id }: { id: string }) {
   );
 }
 
-export default function ProjectPage() {
+function ProjectPageContent() {
   const params = useParams<{ id: string }>();
   return <Shell>{() => <ProjectDetail id={params.id} />}</Shell>;
+}
+
+export default function ProjectPage() {
+  // useParams() is runtime data: keep it inside a Suspense boundary (Next.js 16 cacheComponents).
+  return (
+    <Suspense fallback={<p className="p-8 text-sm text-zinc-500">Loading…</p>}>
+      <ProjectPageContent />
+    </Suspense>
+  );
 }

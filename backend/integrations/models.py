@@ -7,6 +7,7 @@ class PullRequestStatus(models.TextChoices):
     PENDING = "pending"
     OPENED = "opened"
     FAILED = "failed"
+    EXPORTED = "exported"  # local benchmark: approved patch written to a .patch file
     MERGED = "merged"
     CLOSED = "closed"
 

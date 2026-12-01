@@ -19,9 +19,9 @@ Updated at the end of every feature. The build order follows design doc §19.
 | 6 | Investigation Agent | ✅ Done 2026-12-02 |
 | 7 | Docker sandbox + Validation Agent | ✅ Done 2026-12-02 |
 | 8, 9 | Remediation Agent, Test/Verification Agent | ✅ Done 2026-12-02 |
-| 10 | Human approval + GitHub PR | ⏭ Next |
+| 10 | Human approval + GitHub PR | ✅ Done 2026-12-02 |
 | 15 | Dashboard pages (alongside each feature) | |
-| ★ | Milestone: end-to-end broken access control slice | |
+| ★ | Milestone: end-to-end broken access control slice | 🟡 Ready; needs Keertana's approval click (+ GITHUB_TOKEN for a real PR) |
 | … | Remaining categories, 17 Reports, 19 AI memory, 20 Benchmark | |
 | stretch | 18 Diff rescans, WebSockets | |
 
@@ -216,6 +216,26 @@ Updated at the end of every feature. The build order follows design doc §19.
   - Secrets moved to environment variables, SQL injection parameterized, admin route given `requireAdmin`.
   - The forged-token flaw ended as `fix_failed` (no heuristic exists; it needs a real LLM).
 - **Verified:** 213 unit tests plus 2 real-Docker tests pass. ruff is clean.
+
+## Feature 10: Human approval and GitHub PR (+ finding page)
+- **APIs:** `GET /api/findings/{id}/` returns the finding, evidence, patches with diffs, test runs, approvals, PRs, tasks and the proof (exploit before and after). `POST /api/findings/{id}/review/` takes `{decision: approved|rejected, comment}`, owner only. Only an approval leads to `CREATE_PULL_REQUEST`.
+- **GitHub tools:**
+  - `create_branch` commits the tested, patched workspace and pushes it. The token is passed in a per-command header only.
+  - `create_pull_request` opens the PR through the REST client.
+  - Both are system-only. The executor requires an `Approval` for **this finding and this patch**, and the patch must be `tested_ok`.
+- **`CREATE_PULL_REQUEST` handler:** the PR description contains the OWASP and CWE category, the exploit request with its status before and after (e.g. 200 → 403), the test results, the rationale and who approved it, plus a rotation warning for secrets. For local benchmarks the patch is exported instead (D-036).
+- **Dashboard `/findings/[id]`:** the review card (Approve & open PR, Reject), the proof card (before/after), the patch diff viewer, tests, the evidence timeline and agent tasks.
+- **Verified:** **228 passed**, tsc and eslint clean. In the browser, finding F-14 shows the proof (200 → 403), the patch and the review gate. **Approving is left to Keertana.**
+
+## ★ Milestone: how to finish the end-to-end slice
+- **Offline (no token needed):**
+  1. Open http://localhost:3000/findings/14/ (IDOR on `orders-idor`).
+  2. Click **Approve & open PR**. The finding moves to `pr_opened` and the patch is exported.
+- **With a real GitHub PR:**
+  1. Push `benchmarks/orders-idor` to a **private** GitHub repository you own.
+  2. Add a fine-grained `GITHUB_TOKEN` (see `.env.example`), then run `docker compose up -d`.
+  3. Set your GitHub username in the profile (`PATCH /api/auth/me/`, or sign up with it).
+  4. Connect the repository in the project page, start a scan, and approve the verified finding. VibeShield then opens the PR.
 
 ## Known issues / notes
 - **To connect a real GitHub repository**, Keertana adds a fine-grained token to `.env` as `GITHUB_TOKEN`; `.env.example` explains which permissions it needs. Then run `docker compose up -d`.

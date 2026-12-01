@@ -23,6 +23,7 @@ HANDLER_MODULES: list[str] = [
     "agents.definitions.validation",  # VALIDATE_FINDING (Feature 7)
     "agents.definitions.remediation",  # GENERATE_PATCH (Feature 8)
     "agents.definitions.test_verification",  # RUN_TESTS, RECORD_VERIFICATION (Feature 9)
+    "integrations.pull_request",  # CREATE_PULL_REQUEST (Feature 10)
 ]
 
 _HANDLERS: dict[str, Handler] = {}

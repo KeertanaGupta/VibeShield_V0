@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Suspense } from "react";
 import { useParams } from "next/navigation";
 
 import Shell from "@/components/shell";
@@ -145,7 +146,16 @@ function ScanDetail({ id }: { id: string }) {
   );
 }
 
-export default function ScanPage() {
+function ScanPageContent() {
   const params = useParams<{ id: string }>();
   return <Shell>{() => <ScanDetail id={params.id} />}</Shell>;
+}
+
+export default function ScanPage() {
+  // useParams() is runtime data: keep it inside a Suspense boundary (Next.js 16 cacheComponents).
+  return (
+    <Suspense fallback={<p className="p-8 text-sm text-zinc-500">Loading…</p>}>
+      <ScanPageContent />
+    </Suspense>
+  );
 }

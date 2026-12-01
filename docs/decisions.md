@@ -275,3 +275,10 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - **Verdict:** "fixed" only if the app starts, the tests pass, and the exploit or finding is gone (design doc Feature 9).
   - **Heuristic fixes:** deterministic fixes for IDOR ownership checks, missing role middleware, string-built SQL, hard-coded secrets and dependency bumps. They're given to the LLM as `suggested_edits`, and the mock provider applies them as-is. Forgeable-token and other design-level auth flaws have no heuristic and need a real LLM.
 - **Reason:** Results are reproducible offline, and the verdict is honest.
+
+## D-036 — Human review stays human; dashboard rendering mode
+- **Date:** 2026-12-02 · **Status:** Accepted
+- **Decision:**
+  - **Approval:** Claude never clicks Approve or Reject on Keertana's behalf. The approval gate is the human-in-the-loop control (design rule 6), and an attempt to automate it was correctly blocked. The approval flow is tested with test data only.
+  - **Local benchmarks:** an approved patch is *exported* as `/workspaces/scan-<id>/exports/F-<id>-v<n>.patch`, and the `PullRequest` status is `exported`. GitHub repositories get a branch and a real PR.
+  - **Dashboard rendering:** Next.js `cacheComponents` and `partialPrefetching` (on by default in the template) are disabled. The dashboard is client-rendered and polls the API, so instant-prerender validation only produced false errors for `useParams()`.
