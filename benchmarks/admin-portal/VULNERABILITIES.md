@@ -10,7 +10,7 @@
 - **Runtime-validatable:** yes. (`POST /api/admin/users/:id/role` is correctly protected and is a control: it must not be reported.)
 
 ## VULN-2 — Committed SMTP password
-- **Category:** exposed_secret · **OWASP:** A05:2021 · **CWE:** CWE-798
+- **Category:** exposed_secret · **OWASP:** A07:2021 · **CWE:** CWE-798
 - **Location:** `config/mail.json`, `smtpPassword`
 - **Expected fix:** load the password from an environment variable, remove it from the repository and rotate it.
 - **Runtime-validatable:** no (static evidence).

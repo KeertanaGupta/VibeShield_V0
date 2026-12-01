@@ -235,3 +235,14 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - The session cookie is httpOnly and SameSite=Lax, with a 12-hour lifetime.
   - `CSRF_TRUSTED_ORIGINS` allows the Next.js origin (:3000).
   - The local dashboard login comes from `DEV_USERNAME` and `DEV_USER_PASSWORD` in `.env`, created with `python manage.py seed_dev_user`.
+
+## D-033 — Scanner configuration
+- **Date:** 2026-12-02 · **Status:** Accepted
+- **Decision:**
+  - **Pinned scanners in the backend image:** Semgrep 1.187.0 (in its own virtualenv, to avoid dependency clashes), gitleaks 8.30.1 and osv-scanner 2.7.1. The binaries are checked against the release SHA256 checksums.
+  - **Semgrep:** runs only VibeShield's custom rules (`backend/tools/rules/semgrep/vibeshield.yml`, 10 rules, unit-tested with `semgrep --test`). Metrics are off, and no registry rule packs are fetched.
+  - **gitleaks:** uses the default rules plus one high-entropy "hard-coded credential" rule (`gitleaks.toml`). It always runs with `--redact=100`, scans git history, and outputs only the rule, file and line.
+  - **osv-scanner:** uses the offline vulnerability database cached in the `scanner_cache` volume, so no repository data is sent anywhere. It reports one finding per vulnerable package, with every advisory and a recommended version.
+  - **Taxonomy:** `findings/taxonomy.py` maps every finding to a CWE and OWASP 2021 category. Hard-coded credentials map to A07:2021 (CWE-798), and vulnerable components to A06:2021.
+  - **Benchmarks:** the apps use Express 5.3.0, so the only dependency advisories found are the planted ones.
+- **Reason:** Results are reproducible and offline, and nothing sensitive leaves the machine. The custom rules target the mistakes AI-written Express apps most often make.

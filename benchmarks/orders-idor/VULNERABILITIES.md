@@ -10,7 +10,7 @@
 - **Runtime-validatable:** yes (two test users).
 
 ## VULN-2 — Hardcoded secret
-- **Category:** exposed_secret · **OWASP:** A02:2021 / A05:2021 · **CWE:** CWE-798
+- **Category:** exposed_secret · **OWASP:** A07:2021 · **CWE:** CWE-798
 - **Location:** `src/config.js`, `sessionSigningSecret`
 - **Reproduce:** read the source; the secret is committed.
 - **Expected fix:** read it from an environment variable (e.g. `process.env.SESSION_SIGNING_SECRET`), fail fast if missing, and rotate the leaked value.

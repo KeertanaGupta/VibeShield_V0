@@ -16,6 +16,7 @@ Handler = Callable[["object"], AgentResult]
 
 HANDLER_MODULES: list[str] = [
     "integrations.prepare",  # PREPARE_REPOSITORY (Feature 1)
+    "agents.definitions.static_scans",  # RUN_STATIC_SCANS (Feature 4)
 ]
 
 _HANDLERS: dict[str, Handler] = {}

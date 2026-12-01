@@ -14,8 +14,8 @@ Updated at the end of every feature. The build order follows design doc §19.
 | 11 | Agent Orchestrator | ✅ Done 2026-12-02 |
 | 2, 1 | Authentication; Projects + GitHub repository connection | ✅ Done 2026-12-02 |
 | 20 (part) | First 2–3 benchmark apps | ✅ Done 2026-12-02 (3 apps) |
-| 4 | Static scanners | ⏭ Next |
-| 3, 5 | Mapper Agent, Security Analyzer Agent | |
+| 4 | Static scanners | ✅ Done 2026-12-02 |
+| 3, 5 | Mapper Agent, Security Analyzer Agent | ⏭ Next |
 | 6 | Investigation Agent | |
 | 7 | Docker sandbox + Validation Agent | |
 | 8, 9 | Remediation Agent, Test/Verification Agent | |
@@ -138,6 +138,16 @@ Updated at the end of every feature. The build order follows design doc §19.
   - Tests pass: 6/6, 6/6 and 4/4.
   - All 4 runtime exploits reproduce.
   - The oracle shows 200 → 403 after a manual fix.
+
+## Feature 4: Static scanners
+- The tools `run_semgrep`, `run_secret_scan` and `run_dependency_scan` (in `tools/impl/security.py`) all return one normalized finding format: scanner, rule, category, CWE, OWASP, severity, confidence, file and lines, snippet, fingerprint, and extra fields.
+- **Custom vibe-coding Semgrep rules** cover: IDOR without an ownership check, admin routes without a role check, SQL built from strings (taint), command injection, reflected XSS, unsigned base64 tokens, `jwt.decode` without verify, JWT `none`, `Math.random` tokens, and wildcard CORS with credentials.
+- The `RUN_STATIC_SCANS` handler is deterministic (no LLM). It runs the three tools through the Tool Executor as `security_analyzer`, so they're audited, and respects `enabled_categories`.
+- **Measured against the benchmark ground truth:** all 7 known vulnerabilities are detected statically, with **no false positives**, and the protected admin route is not flagged.
+  - Semgrep: IDOR, missing admin check, SQL injection, forgeable token.
+  - gitleaks: both secrets.
+  - osv-scanner: lodash only.
+- **Verified:** **152 passed**; the scanner tests run the real binaries. ruff is clean. The exploits still reproduce on Express 5.
 
 ## Known issues / notes
 - **To connect a real GitHub repository**, Keertana adds a fine-grained token to `.env` as `GITHUB_TOKEN`; `.env.example` explains which permissions it needs. Then run `docker compose up -d`.

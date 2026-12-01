@@ -1,0 +1,208 @@
+# VibeShield custom Semgrep rules: common mistakes in AI-written ("vibe-coded") Node/Express apps.
+# Each rule carries VibeShield metadata: category (one of the five MVP categories), cwe, owasp.
+rules:
+  # --- Broken access control -----------------------------------------------------------------
+  - id: vibeshield.express.idor-missing-ownership-check
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Route loads a record using an id taken from the URL and returns it, but never compares
+      it with the logged-in user. Any authenticated user may read other users' data (IDOR).
+    metadata:
+      category: broken_access_control
+      cwe: "CWE-639"
+      owasp: "A01:2021"
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: $APP.$METHOD($PATH, ..., ($REQ, $RES, ...) => { ... })
+          - pattern: $APP.$METHOD($PATH, ..., async ($REQ, $RES, ...) => { ... })
+          - pattern: $APP.$METHOD($PATH, ..., function ($REQ, $RES, ...) { ... })
+      - metavariable-regex:
+          metavariable: $METHOD
+          regex: ^(get|put|patch|delete)$
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: "['\"`].*:[A-Za-z]*[iI][dD]\\b.*['\"`]"
+      - pattern: |
+          $APP.$METHOD($PATH, ..., $HANDLER)
+      - metavariable-pattern:
+          metavariable: $HANDLER
+          patterns:
+            - pattern: $REQ.params.$ID
+      - pattern-not-regex: "(?s)\\.user\\.id|\\.userId\\s*[!=]==?\\s*\\w+\\.user|owner|ownedBy|belongsTo"
+
+  - id: vibeshield.express.admin-route-without-role-check
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Admin route is only protected by a login check. Any logged-in user can call it; add a
+      role/permission check (missing function-level authorization).
+    metadata:
+      category: broken_access_control
+      cwe: "CWE-862"
+      owasp: "A01:2021"
+      confidence: MEDIUM
+    patterns:
+      - pattern: $APP.$METHOD($PATH, ...)
+      - metavariable-regex:
+          metavariable: $METHOD
+          regex: ^(get|post|put|patch|delete)$
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: "['\"`]/(api/)?admin\\b"
+      - pattern-not-regex: "(?i)(require|ensure|is|check)_?(admin|role|permission)|authori[sz]e|hasRole|can\\("
+
+  # --- Injection ---------------------------------------------------------------------------------
+  - id: vibeshield.sql.string-built-query
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Request data flows into a SQL string that is passed to the database. Use placeholders
+      (`?` / `$1`) and pass values as parameters (SQL injection).
+    metadata:
+      category: injection
+      cwe: "CWE-89"
+      owasp: "A03:2021"
+      confidence: HIGH
+    mode: taint
+    pattern-sources:
+      - pattern: $REQ.query
+      - pattern: $REQ.params
+      - pattern: $REQ.body
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: $DB.$FN($SQL, ...)
+          - metavariable-regex:
+              metavariable: $FN
+              # functions whose first argument is SQL text (statement.get/all/run take values)
+              regex: ^(prepare|query|exec|raw|execute|unsafe|queryRaw|\$queryRawUnsafe)$
+          - metavariable-regex:
+              # child_process.exec is command injection, covered by its own rule
+              metavariable: $DB
+              regex: (?i)^(?!.*(\bcp\b|child_?process|shell|proc)).*$
+          - pattern: $SQL
+    pattern-sanitizers:
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+
+  - id: vibeshield.node.command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data reaches a shell command (OS command injection).
+    metadata:
+      category: injection
+      cwe: "CWE-78"
+      owasp: "A03:2021"
+      confidence: HIGH
+    mode: taint
+    pattern-sources:
+      - pattern: $REQ.query
+      - pattern: $REQ.params
+      - pattern: $REQ.body
+    pattern-sinks:
+      - pattern: require("child_process").exec(...)
+      - pattern: $CP.exec($CMD, ...)
+      - pattern: $CP.execSync($CMD, ...)
+      - pattern: eval(...)
+      - pattern: new Function(...)
+
+  - id: vibeshield.express.reflected-xss
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Request data is written into an HTML response without escaping (reflected XSS).
+    metadata:
+      category: injection
+      cwe: "CWE-79"
+      owasp: "A03:2021"
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: $REQ.query
+      - pattern: $REQ.params
+      - pattern: $REQ.body
+    pattern-sinks:
+      - pattern: $RES.send(...)
+      - pattern: $RES.write(...)
+    pattern-sanitizers:
+      - pattern: escape(...)
+      - pattern: $X.escape(...)
+      - pattern: encodeURIComponent(...)
+
+  # --- Authentication weaknesses ---------------------------------------------------------------
+  - id: vibeshield.auth.unsigned-base64-token
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      The session/auth token from the Authorization header is only base64-decoded and trusted.
+      Base64 is not a signature: anyone can forge a token for any user.
+    metadata:
+      category: auth_weakness
+      cwe: "CWE-287"
+      owasp: "A07:2021"
+      confidence: HIGH
+    mode: taint
+    pattern-sources:
+      - pattern: $REQ.get("authorization")
+      - pattern: $REQ.get("Authorization")
+      - pattern: $REQ.headers.authorization
+      - pattern: $REQ.headers["authorization"]
+    pattern-sinks:
+      - pattern: Buffer.from($TOKEN, "base64")
+      - pattern: atob($TOKEN)
+
+  - id: vibeshield.auth.jwt-decode-without-verify
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: jwt.decode() does not verify the signature; use jwt.verify() with a secret/key.
+    metadata:
+      category: auth_weakness
+      cwe: "CWE-347"
+      owasp: "A07:2021"
+      confidence: MEDIUM
+    patterns:
+      - pattern: $JWT.decode($TOKEN, ...)
+      - metavariable-regex:
+          metavariable: $JWT
+          regex: (?i)^jwt|jsonwebtoken$
+
+  - id: vibeshield.auth.jwt-none-algorithm
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: JWT verification allows the "none" algorithm, so unsigned tokens are accepted.
+    metadata:
+      category: auth_weakness
+      cwe: "CWE-347"
+      owasp: "A07:2021"
+      confidence: HIGH
+    pattern: '$JWT.verify(..., {..., algorithms: [..., "none", ...], ...})'
+
+  - id: vibeshield.auth.insecure-random-token
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Math.random() is not cryptographically secure; use crypto.randomBytes() for tokens.
+    metadata:
+      category: auth_weakness
+      cwe: "CWE-330"
+      owasp: "A07:2021"
+      confidence: MEDIUM
+    patterns:
+      - pattern: Math.random()
+      - pattern-inside: |
+          $NAME = <... Math.random() ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(token|session|secret|reset|otp|code).*
+
+  - id: vibeshield.express.cors-wildcard-with-credentials
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: CORS allows any origin together with credentials; any site can make authenticated requests.
+    metadata:
+      category: broken_access_control
+      cwe: "CWE-942"
+      owasp: "A05:2021"
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: 'cors({..., origin: "*", ..., credentials: true, ...})'
+      - pattern: 'cors({..., origin: true, ..., credentials: true, ...})'

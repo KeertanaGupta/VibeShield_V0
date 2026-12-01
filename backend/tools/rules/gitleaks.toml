@@ -1,0 +1,21 @@
+# VibeShield gitleaks configuration (D-008): default rules + one rule for the most common
+# vibe-coding leak — a credential literal assigned to a password/secret/token/api key field in
+# JS/TS source or JSON/YAML config. Findings are always reported redacted.
+title = "vibeshield"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "vibeshield-hardcoded-credential"
+description = "Hardcoded credential assigned to a password/secret/token/API-key field"
+regex = '''(?i)["']?[a-z0-9_]*(?:password|passwd|secret|token|api_?key|private_?key)[a-z0-9_]*["']?\s*[:=]\s*["']([^"'\s$]{16,})["']'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["password", "passwd", "secret", "token", "apikey", "api_key", "private"]
+  [[rules.allowlists]]
+  description = "obvious placeholders and env lookups"
+  regexes = ['''(?i)(change[-_]?me|example|placeholder|your[-_]|xxxx|\$\{|process\.env)''']
+  [[rules.allowlists]]
+  description = "lockfile integrity hashes"
+  paths = ['''(^|/)package-lock\.json$''', '''(^|/)yarn\.lock$''', '''(^|/)pnpm-lock\.yaml$''']

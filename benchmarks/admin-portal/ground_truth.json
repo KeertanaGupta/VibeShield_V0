@@ -47,7 +47,7 @@
     {
       "id": "VULN-2",
       "category": "exposed_secret",
-      "owasp": "A05:2021",
+      "owasp": "A07:2021",
       "cwe": "CWE-798",
       "file": "config/mail.json",
       "runtime": false

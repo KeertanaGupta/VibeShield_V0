@@ -139,6 +139,13 @@ GITHUB_TOKEN = env("GITHUB_TOKEN", "")
 BENCHMARKS_ROOT = Path(env("BENCHMARKS_ROOT", "/benchmarks"))
 GIT_TIMEOUT_SECONDS = 300
 
+# --- Static scanners (Feature 4, D-008) ---
+# Offline vulnerability DB: no repository data leaves the machine; only the public OSV database
+# is downloaded (and cached in the scanner_cache volume).
+OSV_OFFLINE = env_bool("OSV_OFFLINE", True)
+OSV_DB_PATH = Path(env("OSV_DB_PATH", "/var/cache/vibeshield/osv"))
+OSV_DOWNLOAD_DB = env_bool("OSV_DOWNLOAD_DB", True)  # refresh the offline DB before scanning
+
 # --- Workspaces: per-scan repository clones (volume shared by backend and workers) ---
 WORKSPACES_ROOT = Path(env("WORKSPACES_ROOT", "/workspaces"))
 

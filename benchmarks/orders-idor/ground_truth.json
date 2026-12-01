@@ -40,7 +40,7 @@
     {
       "id": "VULN-2",
       "category": "exposed_secret",
-      "owasp": "A02:2021",
+      "owasp": "A07:2021",
       "cwe": "CWE-798",
       "file": "src/config.js",
       "runtime": false

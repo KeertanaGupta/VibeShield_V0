@@ -10,6 +10,7 @@ x-backend-common: &backend-common
     - ./backend:/app
     - workspaces:/workspaces
     - ./benchmarks:/benchmarks:ro
+    - scanner_cache:/var/cache/vibeshield
   depends_on:
     postgres:
       condition: service_healthy
@@ -86,3 +87,4 @@ networks:
 volumes:
   pgdata:
   workspaces:
+  scanner_cache:
