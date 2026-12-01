@@ -1,0 +1,62 @@
+{
+  "app": "admin-portal",
+  "intentionally_vulnerable": true,
+  "test_users": [
+    {
+      "username": "admin",
+      "password": "admin-test-pass",
+      "role": "admin"
+    },
+    {
+      "username": "alice",
+      "password": "alice-test-pass",
+      "role": "user"
+    },
+    {
+      "username": "bob",
+      "password": "bob-test-pass",
+      "role": "user"
+    }
+  ],
+  "login": {
+    "path": "/api/login",
+    "token_field": "token",
+    "scheme": "Bearer"
+  },
+  "vulnerabilities": [
+    {
+      "id": "VULN-1",
+      "category": "broken_access_control",
+      "owasp": "A01:2021",
+      "cwe": "CWE-862",
+      "file": "src/app.js",
+      "route": "GET /api/admin/users",
+      "runtime": true,
+      "check": {
+        "login_as": "alice",
+        "method": "GET",
+        "path": "/api/admin/users",
+        "vulnerable_if": {
+          "status": [
+            200
+          ],
+          "body_contains": "admin@example.test"
+        }
+      }
+    },
+    {
+      "id": "VULN-2",
+      "category": "exposed_secret",
+      "owasp": "A05:2021",
+      "cwe": "CWE-798",
+      "file": "config/mail.json",
+      "runtime": false
+    }
+  ],
+  "controls": [
+    {
+      "route": "POST /api/admin/users/:id/role",
+      "note": "correctly protected; reporting it is a false positive"
+    }
+  ]
+}

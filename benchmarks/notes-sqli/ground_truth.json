@@ -1,0 +1,64 @@
+{
+  "app": "notes-sqli",
+  "intentionally_vulnerable": true,
+  "test_users": [
+    {
+      "username": "alice",
+      "password": "alice-test-pass"
+    },
+    {
+      "username": "bob",
+      "password": "bob-test-pass"
+    }
+  ],
+  "login": {
+    "path": "/api/login",
+    "token_field": "token",
+    "scheme": "Bearer"
+  },
+  "vulnerabilities": [
+    {
+      "id": "VULN-1",
+      "category": "injection",
+      "owasp": "A03:2021",
+      "cwe": "CWE-89",
+      "file": "src/app.js",
+      "route": "GET /api/notes/search",
+      "runtime": true,
+      "check": {
+        "login_as": "alice",
+        "method": "GET",
+        "path": "/api/notes/search?q=%27%20OR%201%3D1%20OR%20%27",
+        "vulnerable_if": {
+          "status": [
+            200
+          ],
+          "body_contains": "bank PIN"
+        }
+      }
+    },
+    {
+      "id": "VULN-2",
+      "category": "auth_weakness",
+      "owasp": "A07:2021",
+      "cwe": "CWE-287",
+      "file": "src/session.js",
+      "route": "GET /api/notes",
+      "runtime": true,
+      "check": {
+        "login_as": null,
+        "method": "GET",
+        "path": "/api/notes",
+        "headers": {
+          "authorization": "Bearer dXNlcjoy"
+        },
+        "vulnerable_if": {
+          "status": [
+            200
+          ],
+          "body_contains": "bank PIN"
+        }
+      }
+    }
+  ]
+}

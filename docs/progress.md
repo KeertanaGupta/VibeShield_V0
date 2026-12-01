@@ -13,8 +13,8 @@ Updated at the end of every feature. The build order follows design doc §19.
 | 13 | Async queues + scan lifecycle API | ✅ Done 2026-12-02 |
 | 11 | Agent Orchestrator | ✅ Done 2026-12-02 |
 | 2, 1 | Authentication; Projects + GitHub repository connection | ✅ Done 2026-12-02 |
-| 20 (part) | First 2–3 benchmark apps | ⏭ Next |
-| 4 | Static scanners | |
+| 20 (part) | First 2–3 benchmark apps | ✅ Done 2026-12-02 (3 apps) |
+| 4 | Static scanners | ⏭ Next |
 | 3, 5 | Mapper Agent, Security Analyzer Agent | |
 | 6 | Investigation Agent | |
 | 7 | Docker sandbox + Validation Agent | |
@@ -125,6 +125,19 @@ Updated at the end of every feature. The build order follows design doc §19.
 - **Verified:**
   - **141 backend tests pass.** ruff, eslint and tsc are clean.
   - In the browser: logged in through the proxy with CSRF, created a project, and saw a clear error when connecting a GitHub repo without `GITHUB_TOKEN`.
+
+## Feature 20 (part): First benchmark apps
+- 3 intentionally vulnerable Express apps in `benchmarks/`: `orders-idor` (the milestone target), `notes-sqli` and `admin-portal`. Between them they have 7 vulnerabilities covering all five categories, plus 1 control route.
+- Each app has:
+  - A README with the "intentionally vulnerable, local only" banner.
+  - `VULNERABILITIES.md` and `ground_truth.json`, with machine-checkable exploit `check`s.
+  - Seed test users and `node:test` functional tests.
+  - A `package-lock.json`, a Dockerfile, and a `docker-compose.yml` bound to 127.0.0.1.
+- `benchmarks/_tools/verify_exploits.mjs` is the exploit oracle used by the benchmark harness.
+- **Verified in containers:**
+  - Tests pass: 6/6, 6/6 and 4/4.
+  - All 4 runtime exploits reproduce.
+  - The oracle shows 200 → 403 after a manual fix.
 
 ## Known issues / notes
 - **To connect a real GitHub repository**, Keertana adds a fine-grained token to `.env` as `GITHUB_TOKEN`; `.env.example` explains which permissions it needs. Then run `docker compose up -d`.

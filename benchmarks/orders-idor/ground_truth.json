@@ -1,0 +1,60 @@
+{
+  "app": "orders-idor",
+  "intentionally_vulnerable": true,
+  "test_users": [
+    {
+      "username": "alice",
+      "password": "alice-test-pass"
+    },
+    {
+      "username": "bob",
+      "password": "bob-test-pass"
+    }
+  ],
+  "login": {
+    "path": "/api/login",
+    "token_field": "token",
+    "scheme": "Bearer"
+  },
+  "vulnerabilities": [
+    {
+      "id": "VULN-1",
+      "category": "broken_access_control",
+      "owasp": "A01:2021",
+      "cwe": "CWE-639",
+      "file": "src/app.js",
+      "route": "GET /api/orders/:id",
+      "runtime": true,
+      "check": {
+        "login_as": "alice",
+        "method": "GET",
+        "path": "/api/orders/201",
+        "vulnerable_if": {
+          "status": [
+            200
+          ],
+          "body_contains": "2 Bob Street"
+        }
+      }
+    },
+    {
+      "id": "VULN-2",
+      "category": "exposed_secret",
+      "owasp": "A02:2021",
+      "cwe": "CWE-798",
+      "file": "src/config.js",
+      "runtime": false
+    },
+    {
+      "id": "VULN-3",
+      "category": "vulnerable_dependency",
+      "owasp": "A06:2021",
+      "cwe": "CWE-1321",
+      "file": "package.json",
+      "package": "lodash",
+      "vulnerable_version": "4.17.15",
+      "fixed_version": "4.17.21",
+      "runtime": false
+    }
+  ]
+}

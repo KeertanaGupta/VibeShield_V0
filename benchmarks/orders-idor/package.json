@@ -1,0 +1,16 @@
+{
+  "name": "orders-idor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "INTENTIONALLY VULNERABLE benchmark app for VibeShield. Local testing only. Never deploy.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "express": "4.21.2",
+    "lodash": "4.17.15"
+  }
+}
