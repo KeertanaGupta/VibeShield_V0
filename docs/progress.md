@@ -15,8 +15,8 @@ Updated at the end of every feature. The build order follows design doc §19.
 | 2, 1 | Authentication; Projects + GitHub repository connection | ✅ Done 2026-12-02 |
 | 20 (part) | First 2–3 benchmark apps | ✅ Done 2026-12-02 (3 apps) |
 | 4 | Static scanners | ✅ Done 2026-12-02 |
-| 3, 5 | Mapper Agent, Security Analyzer Agent | ⏭ Next |
-| 6 | Investigation Agent | |
+| 3, 5 | Mapper Agent, Security Analyzer Agent | ✅ Done 2026-12-02 |
+| 6 | Investigation Agent | ⏭ Next |
 | 7 | Docker sandbox + Validation Agent | |
 | 8, 9 | Remediation Agent, Test/Verification Agent | |
 | 10 | Human approval + GitHub PR | |
@@ -148,6 +148,24 @@ Updated at the end of every feature. The build order follows design doc §19.
   - gitleaks: both secrets.
   - osv-scanner: lodash only.
 - **Verified:** **152 passed**; the scanner tests run the real binaries. ruff is clean. The exploits still reproduce on Express 5.
+
+## Features 3 + 5: Mapper Agent and Security Analyzer Agent
+- **Application tools** (in `tools/impl/application.py`) parse files statically and never import or run app code:
+  - `detect_framework`: Express, Next.js, Fastify, Koa, Nest or Hono, plus databases, auth libraries and scripts.
+  - `discover_routes`: Express routes with their middleware and the `auth_guarded`/`role_guarded` flags, mount prefixes, and Next.js `route.ts` handlers.
+  - `inspect_dependencies`: resolved versions from the lockfile.
+  - `inspect_config`: `.env` keys only, JSON config with sensitive values redacted.
+- **Mapper (`MAP_APPLICATION`):** builds a deterministic map, then an LLM pass adds auth, data flows and sensitive routes. The result is stored on `Scan.app_map`. If the LLM fails, a heuristic map is used and the task is marked inconclusive.
+- **Security Analyzer (`ANALYZE_FINDINGS`):**
+  - Deduplicates scanner candidates by fingerprint and attaches the route that contains each one.
+  - An LLM pass decides keep, severity, confidence, title and rationale for each candidate. It may add up to 5 candidates, but only at file locations that exist.
+  - Creates `Finding` rows (status `candidate`, with CWE and OWASP) plus scanner and reasoning `Evidence`. This step is idempotent per fingerprint.
+- **Prompts** are versioned files: `agents/prompts/mapper.v1.md` and `security_analyzer.v1.md`. Repository data goes into prompts in `<data>` blocks marked as untrusted.
+- **Mock default scripts:** each agent registers a deterministic heuristic, so a full scan runs with `LLM_PROVIDER=mock` and no API key.
+- Celery workers re-sync the tool registry on start, so new tools are enabled without a migration.
+- **Verified:**
+  - **163 passed**, ruff clean.
+  - **Live run from the dashboard** on `orders-idor`, through Celery: PREPARE → MAP → STATIC → ANALYZE created 3 findings: IDOR on `GET /api/orders/:id` (A01, CWE-639), the hard-coded secret (A07, CWE-798) and lodash (A06). The scan stops at INVESTIGATE because that handler comes next, in Feature 6.
 
 ## Known issues / notes
 - **To connect a real GitHub repository**, Keertana adds a fine-grained token to `.env` as `GITHUB_TOKEN`; `.env.example` explains which permissions it needs. Then run `docker compose up -d`.
