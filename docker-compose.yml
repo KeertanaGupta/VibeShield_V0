@@ -1,0 +1,85 @@
+# VibeShield local stack (architecture §2).
+# Postgres and Redis are not published to the host. The docker-socket-proxy and the
+# sandbox network are added in Feature 7; until then nothing can reach Docker.
+
+x-backend-common: &backend-common
+  build: ./backend
+  image: vibeshield-backend:dev
+  env_file: .env
+  volumes:
+    - ./backend:/app
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks: [core]
+  extra_hosts:
+    - "host.docker.internal:host-gateway" # Ollama on the host (D-003, D-004)
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [core]
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [core]
+
+  backend:
+    <<: *backend-common
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py runserver 0.0.0.0:8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  # Never executes repository code.
+  worker-core:
+    <<: *backend-common
+    command: >
+      celery -A vibeshield worker -n core@%h --loglevel=INFO --concurrency=2
+      -Q scan_queue,analysis_queue,investigation_queue,remediation_queue
+
+  # The only worker that will reach Docker (via docker-socket-proxy, Feature 7, D-007).
+  worker-sandbox:
+    <<: *backend-common
+    command: >
+      celery -A vibeshield worker -n sandbox@%h --loglevel=INFO --concurrency=1
+      -Q validation_queue,testing_queue
+
+  frontend:
+    build: ./frontend
+    environment:
+      BACKEND_INTERNAL_URL: ${BACKEND_INTERNAL_URL:-http://backend:8000}
+      WATCHPACK_POLLING: "true"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: [backend]
+    networks: [core]
+
+networks:
+  core:
+
+volumes:
+  pgdata:

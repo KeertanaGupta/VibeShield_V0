@@ -1,0 +1,6 @@
+Django==5.2.19
+djangorestframework==3.18.3
+celery[redis]==5.7.0
+psycopg[binary]==3.3.9
+pgvector==0.5.1
+pydantic==2.14.4
