@@ -1,0 +1,58 @@
+"""Registry of task handlers: one function per AgentTask type.
+
+A handler does the work of one attempt and returns an AgentResult. It never changes Scan,
+Finding or AgentTask status — the Orchestrator does that from the result (design rule 2).
+Handler modules register themselves with @handler and are listed in HANDLER_MODULES.
+"""
+
+from __future__ import annotations
+
+import importlib
+from collections.abc import Callable
+
+from agents.schemas import AgentResult
+
+Handler = Callable[["object"], AgentResult]
+
+HANDLER_MODULES: list[str] = [
+    # Filled in as features land, e.g. "integrations.prepare", "agents.definitions.mapper".
+]
+
+_HANDLERS: dict[str, Handler] = {}
+_loaded = False
+
+
+class NonRetryableError(Exception):
+    """The task cannot succeed by retrying (bad input, missing prerequisite, ...)."""
+
+    def __init__(self, message: str, code: str = "non_retryable"):
+        super().__init__(message)
+        self.code = code
+
+
+def handler(task_type: str):
+    def decorator(func: Handler) -> Handler:
+        _HANDLERS[task_type] = func
+        return func
+
+    return decorator
+
+
+def get_handler(task_type: str) -> Handler | None:
+    global _loaded
+    if not _loaded:
+        for module in HANDLER_MODULES:
+            importlib.import_module(module)
+        _loaded = True
+    return _HANDLERS.get(task_type)
+
+
+def override_handler(task_type: str, func: Handler | None) -> Handler | None:
+    """Test helper: replace (or remove) a handler; returns the previous one."""
+    get_handler(task_type)
+    previous = _HANDLERS.get(task_type)
+    if func is None:
+        _HANDLERS.pop(task_type, None)
+    else:
+        _HANDLERS[task_type] = func
+    return previous

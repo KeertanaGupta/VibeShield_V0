@@ -118,6 +118,10 @@ CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_ACCEPT_CONTENT = ["json"]
 
+# --- Orchestrator (Feature 11, D-018) ---
+ORCHESTRATOR_MAX_ATTEMPTS = 3
+REMEDIATION_MAX_ATTEMPTS = 2
+
 # --- Workspaces: per-scan repository clones (volume shared by backend and workers) ---
 WORKSPACES_ROOT = Path(env("WORKSPACES_ROOT", "/workspaces"))
 

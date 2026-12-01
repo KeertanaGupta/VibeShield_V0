@@ -1,0 +1,63 @@
+from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+
+from scans import services
+from scans.models import Scan
+from scans.serializers import (
+    AgentTaskSerializer,
+    FindingListSerializer,
+    ScanCreateSerializer,
+    ScanSerializer,
+    ToolExecutionSerializer,
+    TransitionSerializer,
+)
+from tools.models import ToolExecution
+
+
+class ScanViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    """POST /api/scans/ creates a scan; the rest is read-only plus cancel."""
+
+    serializer_class = ScanSerializer
+
+    def get_queryset(self):
+        queryset = Scan.objects.filter(project__owner=self.request.user).select_related(
+            "project", "repository"
+        )
+        project = self.request.query_params.get("project")
+        if project:
+            queryset = queryset.filter(project_id=project)
+        return queryset
+
+    def create(self, request):
+        serializer = ScanCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        scan = services.create_scan(request.user, serializer.validated_data["project"])
+        return Response(ScanSerializer(scan).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        scan = services.cancel(self.get_object(), request.user)
+        return Response(ScanSerializer(scan).data)
+
+    @action(detail=True, methods=["get"])
+    def tasks(self, request, pk=None):
+        scan = self.get_object()
+        tasks = scan.tasks.select_related("agent").prefetch_related("runs")
+        return Response(AgentTaskSerializer(tasks, many=True).data)
+
+    @action(detail=True, methods=["get"])
+    def findings(self, request, pk=None):
+        scan = self.get_object()
+        return Response(FindingListSerializer(scan.findings.order_by("id"), many=True).data)
+
+    @action(detail=True, methods=["get"])
+    def audit(self, request, pk=None):
+        scan = self.get_object()
+        executions = ToolExecution.objects.filter(agent_task__scan=scan).order_by("created_at")
+        return Response(
+            {
+                "transitions": TransitionSerializer(scan.transitions.all(), many=True).data,
+                "tool_executions": ToolExecutionSerializer(executions, many=True).data,
+            }
+        )

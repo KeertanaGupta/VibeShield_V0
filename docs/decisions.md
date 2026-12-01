@@ -194,3 +194,25 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - Docker AI / Model Runner is disabled (`EnableDockerAI=false`).
   - A backup of the previous settings is at `%APPDATA%\Docker\settings-store.json.bak-20261202`.
 - **Reason:** C: had only 1.6 GB free. That crashed the Docker engine mid-build with I/O errors and SIGBUS. Stale Unix-socket files under `%LOCALAPPDATA%` also blocked start-up. They were moved aside to `*.stale-20261202`. VibeShield uses Ollama, not Docker Model Runner.
+
+## D-029 — `StateTransition` audit model (18th model)
+- **Date:** 2026-12-02 · **Status:** Accepted
+- **Decision:**
+  - Every Scan, Finding and AgentTask status change goes through `agents/state_machine.transition()`.
+  - Each change writes a `StateTransition` row: scan, object type and id, from and to state, reason, actor, and time.
+  - The admin shows these rows read-only.
+- **Reason:** Feature 14 requires every task and state change to be logged. Architecture §5 says the Orchestrator writes an audit entry for each transition, and none of the 16 document models fits that.
+
+## D-030 — Orchestrator policy details
+- **Date:** 2026-12-02 · **Status:** Accepted
+- **Decision:**
+  - **Investigation outcome** (`output.verdict`):
+    - `refuted` → rejected.
+    - Runtime categories (access control, injection, auth) go to validation unless the verdict is refuted.
+    - Static-only categories (secrets, dependencies): `supported` → confirmed, `inconclusive` → unvalidated.
+  - **Validation outcome** (`output.outcome`): `confirmed`, `not_reproduced` or anything else, which becomes unvalidated.
+  - **Verification:** `output.fixed`. A failed fix is retried with a new patch version, up to `REMEDIATION_MAX_ATTEMPTS = 2`.
+  - **Task retries:** exponential back-off (5 s, 10 s, … up to 60 s) until `max_attempts = 3`. A `NonRetryableError` fails the task immediately.
+  - **Failures:** a failed scan-level task fails the scan. A failed finding-level task moves only that finding to `error`.
+  - **Active scans:** one per project at a time. A new scan links to the previous completed scan as `parent_scan`, for Feature 18.
+- **Reason:** These fill the gaps the design document leaves in how the deterministic policy should behave.

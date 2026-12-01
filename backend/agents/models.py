@@ -113,3 +113,23 @@ class AgentRun(TrackedExecution):
 
     def __str__(self) -> str:
         return f"Run {self.attempt_no} of T-{self.task_id}"
+
+
+class StateTransition(models.Model):
+    """Audit record of every Scan/Finding/AgentTask state change (Features 11 + 14, D-029)."""
+
+    scan = models.ForeignKey("scans.Scan", on_delete=models.CASCADE, related_name="transitions")
+    object_type = models.CharField(max_length=20)  # scan | finding | agenttask
+    object_id = models.BigIntegerField()
+    from_state = models.CharField(max_length=30)
+    to_state = models.CharField(max_length=30)
+    reason = models.TextField(blank=True)
+    actor = models.CharField(max_length=60, default="orchestrator")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        indexes = [models.Index(fields=["object_type", "object_id"])]
+
+    def __str__(self) -> str:
+        return f"{self.object_type}:{self.object_id} {self.from_state}->{self.to_state}"

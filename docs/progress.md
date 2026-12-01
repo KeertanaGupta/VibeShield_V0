@@ -10,9 +10,9 @@ Updated at the end of every feature. The build order follows design doc §19.
 | 0 | Foundation: Compose, Django + 8 apps + 17 models, Celery + 6 queues, Next.js | ✅ Done 2026-12-02 |
 | 12 + 14 | Tool Executor with audit logging | ✅ Done 2026-12-02 |
 | 16 | LLM Gateway | ✅ Done 2026-12-02 |
-| 13 | Async queues + scan lifecycle API | ⏭ Next |
-| 11 | Agent Orchestrator | |
-| 2, 1 | Authentication; Projects + GitHub repository connection | |
+| 13 | Async queues + scan lifecycle API | ✅ Done 2026-12-02 |
+| 11 | Agent Orchestrator | ✅ Done 2026-12-02 |
+| 2, 1 | Authentication; Projects + GitHub repository connection | ⏭ Next |
 | 20 (part) | First 2–3 benchmark apps | |
 | 4 | Static scanners | |
 | 3, 5 | Mapper Agent, Security Analyzer Agent | |
@@ -83,6 +83,26 @@ Updated at the end of every feature. The build order follows design doc §19.
   - A refusal, the iteration limit or an LLM error fails the `AgentRun`.
   - Tool output reaches the model as untrusted data, under a fixed security notice in the system prompt.
 - **Verified:** **86 passed**, ruff clean. The provider tests use fake clients, so there are no network calls.
+
+## Features 13 + 11: Async processing, scan lifecycle API and Orchestrator
+- `agents/state_machine.py`:
+  - The task, finding and scan transition tables from architecture §6, in one place.
+  - `transition()` locks the row (`select_for_update`), rejects illegal moves (`IllegalTransition`) and writes a `StateTransition` audit row (D-029).
+- `agents/orchestrator.py` is the only place that creates tasks or changes state:
+  - **Creating tasks:** `create_task` sets the agent, the queue, `max_attempts = 3`, a timeout, and `sandbox_only` for runtime tasks. The task is enqueued only after the database transaction commits.
+  - **Running tasks:** `execute_task` is idempotent (a duplicate delivery is skipped). Each run increments `attempt` and calls the registered handler.
+  - **Failures:** retries use back-off; a timeout (`SoftTimeLimitExceeded`) is retried; a non-retryable error fails the task immediately.
+  - **Next step:** after each completed task, a deterministic policy (D-030) decides what runs next. The LLM's `next_action` is never trusted directly.
+  - **Human gate:** `HUMAN_REVIEW` gate tasks wait in `waiting_approval`. `record_review()` records an `Approval`. Only an approval creates `CREATE_PULL_REQUEST`; a rejection leads to `patch_rejected`.
+  - **Closing the scan:** the scan moves to `awaiting_review` while fixes wait for a human, and to `completed` or `failed` when nothing is left.
+  - `cancel_scan` cancels all open tasks.
+- `agents/handlers.py`: one handler per task type. Features plug their handlers in here.
+- `agents/tasks.py`: a single Celery task, `agents.execute_agent_task`. It's routed by task type to the 6 queues, with soft and hard time limits taken from the task.
+- **Scan API** (`/api/scans/`): create (owner only, authorized repository only, one active scan per project), list (`?project=`), detail (finding and task counts), `cancel/`, `tasks/` (with agent runs), `findings/` and `audit/` (transitions and tool calls).
+- **Verified:** **112 passed**, ruff clean. The tests cover:
+  - The full happy path through to the PR, plus refuted, static-only, inconclusive, not-reproduced, fix-retry and fix-failed outcomes.
+  - Task retries and exhausted retries, non-retryable errors, a missing handler, and rejected reviews.
+  - Illegal transitions, cancelling a scan, idempotent task execution, Celery routing after commit, and API ownership checks.
 
 ## Known issues / notes
 - The docker-socket-proxy is not added yet; it comes with Feature 7. Nothing can reach Docker yet.
