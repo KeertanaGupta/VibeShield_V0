@@ -103,7 +103,19 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.SessionAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_THROTTLE_RATES": {"auth": "20/min"},
 }
+
+# The browser reaches Django through the Next.js proxy on :3000 (same origin for the user).
+CSRF_TRUSTED_ORIGINS = [
+    o.strip()
+    for o in env("CSRF_TRUSTED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+    if o.strip()
+]
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_AGE = 60 * 60 * 12
 
 # --- Redis / Celery (design doc §12) ---
 REDIS_URL = env("REDIS_URL", "redis://redis:6379/0")
@@ -121,6 +133,11 @@ CELERY_ACCEPT_CONTENT = ["json"]
 # --- Orchestrator (Feature 11, D-018) ---
 ORCHESTRATOR_MAX_ATTEMPTS = 3
 REMEDIATION_MAX_ATTEMPTS = 2
+
+# --- GitHub (D-005) and benchmark apps (D-031) ---
+GITHUB_TOKEN = env("GITHUB_TOKEN", "")
+BENCHMARKS_ROOT = Path(env("BENCHMARKS_ROOT", "/benchmarks"))
+GIT_TIMEOUT_SECONDS = 300
 
 # --- Workspaces: per-scan repository clones (volume shared by backend and workers) ---
 WORKSPACES_ROOT = Path(env("WORKSPACES_ROOT", "/workspaces"))

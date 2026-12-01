@@ -15,7 +15,7 @@ from agents.schemas import AgentResult
 Handler = Callable[["object"], AgentResult]
 
 HANDLER_MODULES: list[str] = [
-    # Filled in as features land, e.g. "integrations.prepare", "agents.definitions.mapper".
+    "integrations.prepare",  # PREPARE_REPOSITORY (Feature 1)
 ]
 
 _HANDLERS: dict[str, Handler] = {}

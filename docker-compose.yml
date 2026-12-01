@@ -9,6 +9,7 @@ x-backend-common: &backend-common
   volumes:
     - ./backend:/app
     - workspaces:/workspaces
+    - ./benchmarks:/benchmarks:ro
   depends_on:
     postgres:
       condition: service_healthy

@@ -216,3 +216,22 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - **Failures:** a failed scan-level task fails the scan. A failed finding-level task moves only that finding to `error`.
   - **Active scans:** one per project at a time. A new scan links to the previous completed scan as `parent_scan`, for Feature 18.
 - **Reason:** These fill the gaps the design document leaves in how the deterministic policy should behave.
+
+## D-031 — Local benchmark repositories
+- **Date:** 2026-12-02 · **Status:** Accepted
+- **Decision:**
+  - A project can connect either an authorized GitHub repository (the D-005 check) or a **local benchmark app** from `benchmarks/`.
+  - Benchmarks are mounted read-only at `/benchmarks` and recorded with `provider="local"`.
+  - `PREPARE_REPOSITORY` copies the benchmark (without `node_modules`) into the scan workspace and commits it, so the git-based tools work the same way.
+  - For the end-to-end demo, a benchmark can also be pushed to a private GitHub repository the user owns, so the PR step can run against real GitHub.
+- **Reason:** The benchmark apps belong to the same owner (they live in this repository). Feature 20 needs to run reproducible evaluations many times without depending on GitHub, and the ownership rule (design rule 7) still holds.
+
+## D-032 — Authentication details
+- **Date:** 2026-12-02 · **Status:** Accepted
+- **Decision:**
+  - Endpoints: `/api/auth/{csrf,signup,login,logout,me}/`.
+  - Login and signup enforce CSRF explicitly and are rate-limited to 20 requests per minute.
+  - Django's password validators apply.
+  - The session cookie is httpOnly and SameSite=Lax, with a 12-hour lifetime.
+  - `CSRF_TRUSTED_ORIGINS` allows the Next.js origin (:3000).
+  - The local dashboard login comes from `DEV_USERNAME` and `DEV_USER_PASSWORD` in `.env`, created with `python manage.py seed_dev_user`.
