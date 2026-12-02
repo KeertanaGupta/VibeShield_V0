@@ -91,9 +91,12 @@ class LoginView(APIView):
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        # Usernames are unique case-insensitively (signup), so login ignores case too.
+        typed = serializer.validated_data["username"]
+        match = User.objects.filter(username__iexact=typed).first()
         user = authenticate(
             request,
-            username=serializer.validated_data["username"],
+            username=match.username if match else typed,
             password=serializer.validated_data["password"],
         )
         if user is None:

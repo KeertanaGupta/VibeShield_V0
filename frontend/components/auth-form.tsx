@@ -42,7 +42,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
         <form onSubmit={submit} className="flex flex-col gap-4">
           <div>
             <Label>Username</Label>
-            <Input autoComplete="username" value={form.username} onChange={set("username")} required />
+            <Input autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={form.username} onChange={set("username")} required />
           </div>
           {mode === "signup" && (
             <>

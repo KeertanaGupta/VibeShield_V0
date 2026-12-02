@@ -94,3 +94,12 @@ def test_profile_update(user):
         client.patch("/api/auth/me/", {"github_username": "bad name!"}, format="json").status_code
         == 400
     )
+
+
+def test_login_ignores_username_case(browser, user):
+    response = browser.post(
+        "/api/auth/login/",
+        {"username": "Keertana", "password": "test-only-password-123"},
+        format="json",
+    )
+    assert response.status_code == 200 and response.json()["username"] == "keertana"
