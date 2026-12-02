@@ -90,15 +90,26 @@ function ProjectDetail({ id }: { id: string }) {
   const { data: project, reload, error } = usePoll<Project>(`/api/projects/${id}/`, 10000);
   const { data: scans } = usePoll<Scan[]>(`/api/scans/?project=${id}`, 5000);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [starting, setStarting] = useState(false);
 
   async function startScan() {
     setScanError(null);
+    setStarting(true);
     try {
       const scan = await api<Scan>("/api/scans/", { method: "POST", json: { project: Number(id) } });
       router.push(`/scans/${scan.id}/`);
     } catch (e) {
       setScanError(e instanceof ApiError ? e.message : "Could not start the scan.");
+      setStarting(false);
     }
+  }
+
+  function connected() {
+    setChanging(false);
+    setNotice("Repository connected. Click “Start scan” to run VibeShield on it.");
+    reload();
   }
 
   if (error) return <ErrorText error={error.message} />;
@@ -108,10 +119,15 @@ function ProjectDetail({ id }: { id: string }) {
   return (
     <>
       <PageHeader title={project.name} back={{ href: "/projects/", label: "Projects" }}>
-        <Button onClick={startScan} disabled={!repo?.authorized_at}>
-          Start scan
+        <Button onClick={startScan} disabled={!repo?.authorized_at || starting}>
+          {starting ? "Starting…" : "Start scan"}
         </Button>
       </PageHeader>
+      {notice && (
+        <p className="mb-4 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+          ✓ {notice}
+        </p>
+      )}
       <ErrorText error={scanError} />
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="flex flex-col gap-4">
@@ -131,10 +147,22 @@ function ProjectDetail({ id }: { id: string }) {
                 <dd>{repo.authorized_at ? `yes (${String(repo.authorization_evidence.method ?? "")})` : "no"}</dd>
               </dl>
             ) : (
-              <p className="text-sm text-zinc-500">None yet.</p>
+              <p className="text-sm text-zinc-500">None yet. Connect a repository below.</p>
+            )}
+            {repo?.authorized_at && (
+              <div className="mt-4 flex items-center gap-3">
+                <Button onClick={startScan} disabled={starting}>
+                  {starting ? "Starting…" : "Start scan"}
+                </Button>
+                {!changing && (
+                  <button className="text-sm text-zinc-500 underline" onClick={() => setChanging(true)}>
+                    Change repository
+                  </button>
+                )}
+              </div>
             )}
           </Card>
-          <ConnectRepository project={project} onDone={reload} />
+          {(!repo || changing) && <ConnectRepository project={project} onDone={connected} />}
         </div>
         <Card>
           <h2 className="mb-2 font-medium">Scans</h2>

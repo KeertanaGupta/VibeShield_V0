@@ -24,7 +24,7 @@ Updated at the end of every feature. The build order follows design doc §19.
 | ★ | Milestone: end-to-end broken access control slice | 🟡 Ready; needs Keertana's approval click (+ GITHUB_TOKEN for a real PR) |
 | 15 | Remaining categories | ✅ All five categories run through the full loop (Features 4–10) |
 | 17 | Proof-backed reports | ✅ Done 2026-12-02 |
-| 19 | AI security memory | ✅ Backend done 2026-12-02 (dashboard card needs a fix) |
+| 19 | AI security memory | ✅ Done 2026-12-02 |
 | 20 | Full benchmark + comparison | ⏭ Next |
 | stretch | 18 Diff rescans, WebSockets | |
 
@@ -261,7 +261,7 @@ Updated at the end of every feature. The build order follows design doc §19.
 - **Verified:** 33 tests in the findings and integrations suites pass, covering rule generation, merge, idempotency, the export containing the rules, and the API.
 
 ## Known issues / notes
-- **Open bug:** the "AI security memory" card on the project page (`SecurityMemory` in `frontend/app/projects/[id]/page.tsx`) does not appear in the browser yet, even though tsc and eslint pass. Next step: check the browser console and the network call to `/api/projects/{id}/security-rules/`.
+- The frontend dev server in Docker doesn't always pick up file edits made on Windows. After changing frontend code, run `docker compose restart frontend`. (This was also why the AI security memory card seemed missing; it renders fine.)
 - **Remaining work:**
   - Feature 20: grow the benchmark to 8–10 apps, and build the Semgrep-only vs LLM-only vs VibeShield comparison harness.
   - Feature 18 (stretch): diff-based rescans and WebSockets.
