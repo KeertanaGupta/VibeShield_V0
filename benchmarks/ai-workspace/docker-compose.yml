@@ -1,0 +1,16 @@
+# INTENTIONALLY VULNERABLE benchmark app — bound to localhost only. Never deploy.
+services:
+  web:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes: ["./web:/app"]
+    command: sh -c "pip install -q -r requirements.txt && python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+    ports: ["127.0.0.1:3107:8000"]
+  ai:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes: ["./ai:/app"]
+    environment:
+      OLLAMA_HOST: http://host.docker.internal:11434
+    command: sh -c "pip install -q -r requirements.txt && uvicorn main:app --host 0.0.0.0 --port 8000"
+    ports: ["127.0.0.1:3108:8000"]

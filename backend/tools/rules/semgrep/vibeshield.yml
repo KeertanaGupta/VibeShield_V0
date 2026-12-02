@@ -361,3 +361,53 @@ rules:
     pattern-either:
       - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
       - pattern: jwt.decode(..., verify=False, ...)
+
+  - id: vibeshield.python.hardcoded-secret
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A secret (signing key, password or API key) is hard-coded in source. Read it from the
+      environment (os.environ) and rotate the leaked value.
+    metadata:
+      category: exposed_secret
+      cwe: "CWE-798"
+      owasp: "A07:2021"
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - pattern: $X[$K] = "$V"
+          - pattern: $X.$K = "$V"
+          - pattern: $K = "$V"
+          - pattern: '{..., $K: "$V", ...}'
+      - metavariable-regex:
+          metavariable: $K
+          regex: (?i)^['"]?([a-z_]*_)?(secret|secret_key|password|passwd|api_key|apikey|token|private_key|client_secret|signing_key)['"]?$
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^(?!(?i).*(changeme|change-me|example|placeholder|your[-_]|dummy|xxx|test|<)).{8,}$
+
+  - id: vibeshield.python.django-idor-missing-owner-filter
+    languages: [python]
+    severity: WARNING
+    message: >-
+      View loads a record by an id from the URL with no owner filter (and no check against
+      request.user). Any logged-in user may read other users' data (IDOR). Filter by owner,
+      e.g. get_object_or_404(Model, pk=pk, owner=request.user).
+    metadata:
+      category: broken_access_control
+      cwe: "CWE-639"
+      owasp: "A01:2021"
+      confidence: MEDIUM
+    patterns:
+      - pattern-inside: |
+          def $VIEW($REQ, $ID, ...):
+            ...
+      - pattern-either:
+          - pattern: get_object_or_404($MODEL, $K=$ID)
+          - pattern: $MODEL.objects.get($K=$ID)
+      - pattern-not-inside: |
+          def $VIEW($REQ, $ID, ...):
+            ...
+            if <... $REQ.user ...>:
+              ...
+            ...

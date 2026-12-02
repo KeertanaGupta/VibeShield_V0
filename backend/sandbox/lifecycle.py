@@ -15,6 +15,7 @@ Phases for one SandboxRun:
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -33,7 +34,25 @@ from sandbox.models import SandboxRun, SandboxStatus
 logger = logging.getLogger(__name__)
 
 LABEL = "vibeshield.sandbox"
-EXCLUDE_DIRS = {".git", "node_modules", ".next", "dist", "coverage"}
+EXCLUDE_DIRS = {".git", "node_modules", ".next", "dist", "coverage", ".venv", "venv", "__pycache__"}
+# Files that decide what gets installed: same files -> the installed image can be reused.
+DEPENDENCY_FILES = {
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "pyproject.toml",
+    "poetry.lock",
+    "Pipfile",
+    "Pipfile.lock",
+    "uv.lock",
+    "pdm.lock",
+    "setup.py",
+    "setup.cfg",
+}
+CACHE_REPO = "vibeshield-sbx-cache"
+CACHE_LABEL = "vibeshield.scan_cache"
 
 
 class SandboxError(Exception):
@@ -182,6 +201,20 @@ SERVICE_SPECS: dict[str, dict] = {
     "mongo": {"image": "mongo:8", "port": 27017, "env": {}},
     "redis": {"image": "redis:7-alpine", "port": 6379, "env": {}},
 }
+# Services that run *inside* the app's own containers rather than as a separate container.
+# "ollama": an offline stand-in on 127.0.0.1:11434 baked into the base image (D-043).
+IN_CONTAINER_SERVICES = {"ollama"}
+OLLAMA_STUB = "/usr/local/bin/python3 /opt/vibeshield/ollama_stub.py"
+OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+def with_stubs(argv: list[str], services: list[str]) -> list[str]:
+    """Start in-container stand-ins (Ollama) before the real command, in the same container."""
+    if "ollama" not in (services or []):
+        return argv
+    return ["sh", "-c", f'{OLLAMA_STUB} >/dev/null 2>&1 & sleep 1; exec "$@"', "vibeshield", *argv]
+
+
 # Database images need these to initialise their data directory; still no privileges.
 SERVICE_CAPS = ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"]
 
@@ -221,6 +254,15 @@ def service_env(run: SandboxRun, services: list[str]) -> dict[str, str]:
             )
         elif service == "redis":
             env.update({"REDIS_URL": f"redis://{host}:6379"})
+        elif service == "ollama":
+            env.update(
+                {
+                    "OLLAMA_HOST": OLLAMA_URL,
+                    "OLLAMA_BASE_URL": OLLAMA_URL,
+                    "OLLAMA_URL": OLLAMA_URL,
+                    "OLLAMA_API_BASE": OLLAMA_URL,
+                }
+            )
     return env
 
 
@@ -251,6 +293,7 @@ def _tcp_ready(host: str, port: int) -> bool:
 def _start_services(client, run: SandboxRun, services: list[str]) -> None:
     import docker
 
+    services = [s for s in services if s not in IN_CONTAINER_SERVICES]
     for service in services:
         spec_def = SERVICE_SPECS[service]
         try:
@@ -277,31 +320,21 @@ def _start_services(client, run: SandboxRun, services: list[str]) -> None:
         time.sleep(2)  # let the databases finish accepting connections
 
 
-def _run_setup(
-    client, run: SandboxRun, snapshot_id: str, config: dict, env: dict, app_root: str = "."
-) -> None:
-    for index, command in enumerate(config.get("setup_commands") or []):
-        spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase=f"setup-{index}")
-        spec["environment"] = {**spec["environment"], **env}
-        spec["working_dir"] = _container_dir(app_root)
-        container = client.containers.create(
-            snapshot_id,
-            command=shlex.split(command),
-            name=f"vs-sbx-{run.pk}-setup-{index}",
-            **spec,
-        )
-        try:
-            container.start()
-            try:
-                code = container.wait(timeout=300)["StatusCode"]
-            except Exception as exc:
-                raise SandboxError(f"setup command timed out: {command}") from exc
-            if code != 0:
-                raise SandboxError(
-                    f"setup command failed ({code}): {command}\n{_logs(container, 40)}"
-                )
-        finally:
-            container.remove(force=True)
+def with_setup(argv: list[str], config: dict) -> list[str]:
+    """Run the setup commands (migrations, seed data) in the app's own container right before
+    it starts, so their effect persists even for file databases like SQLite (D-043). Each
+    command is re-validated (no shell operators) and quoted; `set -e` stops on a failure."""
+    commands = [
+        shlex.join(shlex.split(sandbox_command(command)))
+        for command in config.get("setup_commands") or []
+    ]
+    # Steps VibeShield itself builds (argv lists, never owner text), e.g. creating the
+    # auto test users through Django's user model (D-046).
+    commands += [shlex.join(argv) for argv in config.get("internal_setup") or []]
+    if not commands:
+        return argv
+    script = "set -e; " + "; ".join(commands) + '; exec "$@"'
+    return ["sh", "-c", script, "vibeshield-setup", *argv]
 
 
 def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
@@ -326,6 +359,15 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         env = app_env(run, config)
         apps, app_root = resolve_apps(workspace, config)
         script = install_script(apps, workspace)
+        # D-045: dependencies are installed once per scan and set of dependency files; later
+        # sandboxes of the scan start from that image and only receive the current source.
+        _gc_scan_caches(client)
+        cache_tag = f"{CACHE_REPO}:s{run.scan_id}-{dependency_key(workspace, script)}"
+        cached = _cached_image(client, cache_tag)
+        base_image = cached.id if cached is not None else settings.SANDBOX_BASE_IMAGE
+        if cached is not None:
+            script = "true"
+        run.runtime = {**(run.runtime or {}), "dependency_cache": "hit" if cached else "miss"}
         if config.get("build_command"):
             venv_path = app_path_env(apps, app_root).get("PATH")
             prefix = f"PATH={shlex.quote(venv_path)} " if venv_path else ""
@@ -336,7 +378,7 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         build_spec = _spec(run, network=settings.SANDBOX_BUILD_NETWORK, phase="build")
         build_spec["environment"] = {**build_spec["environment"], **env}
         build = client.containers.create(
-            settings.SANDBOX_BASE_IMAGE,
+            base_image,
             command=["sh", "-c", script],
             name=f"vs-sbx-{run.pk}-build",
             **build_spec,
@@ -351,9 +393,24 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
             raise SandboxError(f"dependency install/build timed out: {exc}") from exc
         if exit_code != 0:
             raise SandboxError(f"install/build failed ({exit_code}):\n{_logs(build, 40)}")
-        if run.patch_id:
+        if run.patch_id and cached is None:
             for app in apps:
                 _copy_back_lockfile(build, workspace, app["path"])
+        if cached is None:
+            repository, tag = cache_tag.split(":", 1)
+            build.commit(
+                repository=repository,
+                tag=tag,
+                conf={
+                    "Labels": {
+                        LABEL: "true",
+                        CACHE_LABEL: str(run.scan_id),
+                        # override the build container's run label, or destroy() of this
+                        # run would delete the cache with it
+                        "vibeshield.sandbox_run": "cache",
+                    }
+                },
+            )
         snapshot = build.commit(
             repository="vibeshield-sbx",
             tag=f"run-{run.pk}",
@@ -364,9 +421,6 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         run.save(update_fields=["container_ids"])
 
         _start_services(client, run, config.get("services") or [])
-        _run_setup(
-            client, run, snapshot.id, config, {**app_path_env(apps, app_root), **env}, app_root
-        )
 
         primary = next((a for a in apps if a["path"] == app_root), None)
         start_command = default_start_command(primary, config, workspace)
@@ -382,7 +436,10 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         spec["working_dir"] = _container_dir(app_root)
         app = client.containers.create(
             snapshot.id,
-            command=shlex.split(sandbox_command(start_command)),
+            command=with_stubs(
+                with_setup(shlex.split(sandbox_command(start_command)), config),
+                config.get("services") or [],
+            ),
             name=name,
             hostname=name,
             **spec,
@@ -402,10 +459,13 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
             "services": config.get("services") or [],
             "app_root": app_root,
             "apps": apps,
+            "test_accounts": config.get("test_accounts") or {},
+            "dependency_cache": "hit" if cached is not None else "miss",
         }
         run.save()
         app.start()
-        deadline = time.monotonic() + settings.SANDBOX_HEALTH_TIMEOUT
+        setup_time = 120 * len(config.get("setup_commands") or [])
+        deadline = time.monotonic() + settings.SANDBOX_HEALTH_TIMEOUT + setup_time
         while time.monotonic() < deadline:
             app.reload()
             if app.status not in {"running", "created"}:
@@ -542,7 +602,10 @@ def run_command(
     target_app = app_path if app_path is not None else (run.runtime or {}).get("app_root", ".")
     spec["environment"].update(app_path_env((run.runtime or {}).get("apps", []), target_app))
     container = client.containers.create(
-        snapshot, command=argv, name=f"vs-sbx-{run.pk}-{label}", **spec
+        snapshot,
+        command=with_stubs(argv, (run.runtime or {}).get("services") or []),
+        name=f"vs-sbx-{run.pk}-{label}",
+        **spec,
     )
     started = time.monotonic()
     try:
@@ -601,6 +664,47 @@ def reap_orphans() -> int:
         destroyed_at=timezone.now(), status=SandboxStatus.FAILED
     )
     return removed
+
+
+def dependency_key(workspace: Path, install: str) -> str:
+    """Hash of every dependency file (path + content), the install script and base image."""
+    digest = hashlib.sha256(f"{settings.SANDBOX_BASE_IMAGE}\n{install}\n".encode())
+    for dirpath, dirnames, filenames in os.walk(workspace):
+        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDE_DIRS)
+        for name in sorted(filenames):
+            if name in DEPENDENCY_FILES or (
+                name.startswith("requirements") and name.endswith((".txt", ".in"))
+            ):
+                path = Path(dirpath) / name
+                if path.is_symlink():
+                    continue
+                digest.update(path.relative_to(workspace).as_posix().encode() + b"\0")
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()[:16]
+
+
+def _cached_image(client, tag: str):
+    import docker
+
+    try:
+        return client.images.get(tag)
+    except docker.errors.ImageNotFound:
+        return None
+
+
+def _gc_scan_caches(client) -> None:
+    """Drop dependency caches of scans that are no longer running."""
+    from scans.models import Scan
+
+    images = client.images.list(filters={"label": CACHE_LABEL})
+    active = set(Scan.objects.filter(status__in=["queued", "running"]).values_list("pk", flat=True))
+    for image in images:
+        scan_id = (image.labels or {}).get(CACHE_LABEL, "")
+        if not scan_id.isdigit() or int(scan_id) not in active:
+            try:
+                client.images.remove(image.id, force=True)
+            except Exception as exc:  # in use by a running build: next time
+                logger.info("cache image %s not removed yet: %s", image.short_id, exc)
 
 
 def sandbox_command(raw: str) -> str:

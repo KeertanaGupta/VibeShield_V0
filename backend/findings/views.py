@@ -5,13 +5,33 @@ from rest_framework.response import Response
 
 from agents import orchestrator
 from findings.models import Finding
-from findings.serializers import FindingDetailSerializer, ReviewSerializer
+from findings.serializers import (
+    FindingDetailSerializer,
+    FindingSummarySerializer,
+    ReviewSerializer,
+)
+from scans.models import Scan
 
 
-class FindingViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
-    """GET /api/findings/{id}/ and POST /api/findings/{id}/review/ (owner only)."""
+class FindingViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    """GET /api/findings/ (latest scan of each project), GET /api/findings/{id}/ and
+    POST /api/findings/{id}/review/ (owner only)."""
 
     serializer_class = FindingDetailSerializer
+
+    def list(self, request):
+        latest = (
+            Scan.objects.filter(project__owner=request.user)
+            .order_by("project_id", "-created_at")
+            .distinct("project_id")
+            .values_list("id", flat=True)
+        )
+        findings = (
+            Finding.objects.filter(scan_id__in=list(latest))
+            .select_related("scan__project")
+            .order_by("-scan__created_at", "id")
+        )
+        return Response(FindingSummarySerializer(findings, many=True).data)
 
     def get_queryset(self):
         return Finding.objects.filter(scan__project__owner=self.request.user).prefetch_related(

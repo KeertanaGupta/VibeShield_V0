@@ -98,11 +98,15 @@ def is_success(response: dict | None) -> bool:
 
 
 def collection_path(path: str) -> str:
-    """'/api/orders/:id' -> '/api/orders';  '/api/notes/search' -> '/api/notes'."""
+    """'/api/orders/:id' -> '/api/orders';  '/api/notes/search' -> '/api/notes'.
+
+    A trailing slash is kept ('/api/orders/:pk/' -> '/api/orders/'): Django redirects
+    slash-less URLs (APPEND_SLASH) and the sandbox client does not follow redirects."""
     parts = [p for p in path.split("/") if p]
     while parts and (parts[-1].startswith(":") or parts[-1] in {"search", "find", "query"}):
         parts.pop()
-    return "/" + "/".join(parts)
+    trailing = "/" if path.endswith("/") and parts else ""
+    return "/" + "/".join(parts) + trailing
 
 
 def check(
@@ -122,6 +126,22 @@ def check(
 # --- broken access control --------------------------------------------------------------------
 
 
+# A generic record with distinctive values; apps ignore the fields they do not know.
+SAMPLE_RECORD = {
+    "title": "VibeShield private record",
+    "name": "VibeShield private record",
+    "content": "vibeshield-private-content-7f3a",
+    "body": "vibeshield-private-content-7f3a",
+    "text": "vibeshield-private-content-7f3a",
+    "description": "vibeshield-private-content-7f3a",
+    "note": "vibeshield-private-content-7f3a",
+    "item": "VibeShield private record",
+    "address": "7 VibeShield Street",
+    "amount": 42,
+    "total": 42,
+}
+
+
 def object_level(driver: Driver, route: str, method: str, users: list[dict]) -> Outcome:
     """IDOR: user A requests user B's object by id."""
     if len(users) < 2:
@@ -133,6 +153,17 @@ def object_level(driver: Driver, route: str, method: str, users: list[dict]) -> 
     )
     listing_b = driver.request("GET", collection, as_user=user_b)
     items_b = as_items(parse_json((listing_b or {}).get("body")))
+    if not items_b:
+        # Fresh test accounts own nothing yet (D-046): create a record as the victim through
+        # the app's own create route, then look again.
+        created = driver.request("POST", collection, as_user=user_b, json_body=SAMPLE_RECORD)
+        if is_success(created):
+            body = parse_json(created.get("body"))
+            items_b = as_items(
+                parse_json((driver.request("GET", collection, as_user=user_b) or {}).get("body"))
+            )
+            if not items_b and isinstance(body, dict) and ("id" in body or "_id" in body):
+                items_b = [{**body, "id": body.get("id", body.get("_id"))}]
     if not items_b:
         return Outcome(
             "not_validatable", f"could not list {user_b}'s objects at {collection} to pick a target"
@@ -169,6 +200,52 @@ def object_level(driver: Driver, route: str, method: str, users: list[dict]) -> 
                 observed=observed,
             )
     return Outcome("not_reproduced", "no other user's object was returned")
+
+
+def unauthenticated(driver: Driver, route: str) -> Outcome:
+    """Missing authentication (CWE-306, D-047): read a record with no login at all."""
+    target = route
+    if ":" in route:
+        listing = driver.request("GET", collection_path(route))
+        items = as_items(parse_json((listing or {}).get("body")))
+        param = re.findall(r":(\w+)", route)[-1]
+        object_id = next(
+            (
+                i.get("id", i.get("_id", i.get(param)))
+                for i in items
+                if i.get("id", i.get("_id", i.get(param))) is not None
+            ),
+            None,
+        )
+        if object_id is None:
+            created = driver.request("POST", collection_path(route), json_body=SAMPLE_RECORD)
+            body = parse_json((created or {}).get("body")) if is_success(created) else None
+            if isinstance(body, dict):
+                object_id = body.get("id", body.get("_id"))
+        if object_id is None:
+            return Outcome("not_validatable", f"no record found at {collection_path(route)}")
+        target = re.sub(rf":{param}\b", str(object_id), route)
+    response = driver.request("GET", target)
+    observed = {
+        "as": "anonymous",
+        "path": target,
+        "status": response["status"] if response else None,
+    }
+    if is_success(response) and (response.get("body") or "").strip() not in ("", "{}", "[]"):
+        return Outcome(
+            "confirmed",
+            f"GET {target} returned data with no login ({response['status']})",
+            exploit={"method": "GET", "path": target, "as_user": None},
+            regression_check=check(None, "GET", target, status=[200]),
+            observed=observed,
+        )
+    if response is not None and response["status"] in {401, 403}:
+        return Outcome(
+            "not_reproduced",
+            f"GET {target} requires a login ({response['status']})",
+            observed=observed,
+        )
+    return Outcome("not_validatable", f"GET {target} returned no data", observed=observed)
 
 
 def function_level(driver: Driver, route: str, method: str, users: list[dict]) -> Outcome:

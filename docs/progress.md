@@ -318,3 +318,28 @@ Updated at the end of every feature. The build order follows design doc §19.
   - The Analyzer ran out of turns and kept all candidates, so nothing was wrongly dropped.
 - **Gaps for real Django + FastAPI + React projects:** one backend runs per sandbox; no Django CSRF session login; Django `manage.py test` isn't run; no Ollama stand-in inside the sandbox; no Python fallback fixes or secret rule.
 - **Next:** close those gaps, then the Java (Spring), PHP (Laravel) and Go adapters.
+
+## Python made as solid as Node (D-042, D-043)
+- **Fixes no longer depend on the model:** deterministic Python fixes for IDOR (Flask, FastAPI, Django), f-string SQL injection, hard-coded secrets and `requirements.txt` upgrades. The fallback also runs when the model finishes without creating a patch.
+- **Detection:** new Semgrep rules for Python hard-coded secrets and Django views without an owner filter. Django `urls.py` routes are linked to their view functions.
+- **Monorepos with several backends:** each finding is tested in the backend that contains it, with optional per-app settings (dashboard: "Per-app settings").
+- **Django:** CSRF session login, `manage.py test`, automatic `migrate` and `ALLOWED_HOSTS`. Setup commands now run inside the app container, so SQLite migrations persist.
+- **Apps that use Ollama:** tick the `ollama` service; an offline stand-in answers on `localhost:11434` / `OLLAMA_HOST`.
+- **Sandbox image v2.** Rebuild once: `docker compose --profile build-only build sandbox-base`.
+- **New benchmark `ai-workspace`:** Django + FastAPI (calls Ollama) + React. In the sandbox image, Django's 4 tests and FastAPI's 5 tests pass, the Django IDOR (CSRF login) and the FastAPI SQL injection both work, and the app runs against the Ollama stand-in.
+- **Try it:**
+  ```powershell
+  docker compose exec backend python manage.py scan_benchmark ai-workspace --timeout 5400
+  ```
+
+## Built-in agents by default, zero-config scans, real-repo fixes, new dashboard (D-044 … D-048)
+- **No model needed:** `.env` is back on the deterministic agents (mock). Scans take minutes instead of an hour.
+- **Zero configuration (D-046):** start, build, port, services, setup, login and sign-up routes are detected. Two throwaway test accounts are created per sandbox. Sandbox settings are a collapsed "Advanced settings" section.
+- **Dependencies install once per scan (D-045)** while the dependency files are unchanged.
+- **Real repository, TaskFlow (D-047):**
+  - First scan (S-23): 1 of 19 findings was fixed and became PR #1 on GitHub.
+  - After the change (S-24, cancelled by Keertana partway): all 16 dependency findings got a fix (npm overrides). The three "missing ownership check" hits became one "No login" finding, proven and marked "Manual fix needed" with guidance.
+- **Dashboard redesign (D-048):** checked in the browser at desktop and phone widths (no sideways scrolling on any page).
+- **Verified:** 308 backend tests passed after D-047; findings tests (16) pass after the new findings endpoint. The frontend passes `tsc` and `eslint`. The Semgrep rule tests pass 20/20.
+- **Known:** the frontend dev server in Docker does not hot-reload edits made on Windows. Run `docker compose restart frontend`. If styles look old, also clear the Next.js cache: `docker compose exec frontend sh -c "rm -rf .next/*"`.
+- **Next:** one combined fix (and PR) per `package.json` for dependency findings; a full TaskFlow scan to completion.

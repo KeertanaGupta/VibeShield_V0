@@ -87,6 +87,8 @@ def fake_orders_app(fixed: bool):
                 "elapsed_ms": 1,
             }
 
+        if path == "/api/login" and method == "GET":  # like Express: no GET handler
+            return reply(404, {})
         if path == "/api/login":
             creds = json.loads(data)
             token = {"alice": "tok-alice", "bob": "tok-bob"}.get(creds["username"])
@@ -253,6 +255,7 @@ def test_idor_playbook_on_fixed_app_is_not_reproduced(scan, fake_sandbox):
 def test_playbook_helpers():
     assert playbooks.collection_path("/api/orders/:id") == "/api/orders"
     assert playbooks.collection_path("/api/notes/search") == "/api/notes"
+    assert playbooks.collection_path("/api/orders/:pk/") == "/api/orders/"  # Django
     assert playbooks.query_params("const q = String(req.query.q || '')") == ["q"]
     assert playbooks.as_items({"data": [{"id": 1}]}) == [{"id": 1}]
 
@@ -376,6 +379,15 @@ def test_cookie_session_login(scan, monkeypatch):
 
     def fake_http(base_url, method, path, headers, data):
         seen.append((path, headers, data))
+        if path == "/auth/login" and method == "GET":  # CSRF pre-check: none here
+            return {
+                "status": 404,
+                "headers": {},
+                "body": "",
+                "truncated": False,
+                "elapsed_ms": 1,
+                "set_cookies": [],
+            }
         if path == "/auth/login":
             assert json.loads(data) == {"email": "alice@x.test", "password": "pw"}
             return {
@@ -406,3 +418,64 @@ def test_cookie_session_login(scan, monkeypatch):
     assert seen[-1][1]["cookie"] == "connect.sid=s%3Aabc"
     assert result.output["request"]["headers"]["cookie"] == "<session of alice@x.test>"
     assert "set_cookies" not in result.output["response"]
+
+
+def test_django_csrf_session_login(scan, monkeypatch):
+    """Django: GET the login form for csrftoken, POST it back, keep the rotated token (D-043)."""
+    from urllib.parse import parse_qs
+
+    from sandbox.models import SandboxRun as Run
+
+    scan.project.scan_settings = {
+        "test_accounts": {
+            "login_path": "/accounts/login/",
+            "login_mode": "cookie",
+            "login_format": "form",
+            "users": [{"username": "alice", "password": "pw"}],
+        }
+    }
+    scan.project.save()
+    task = runtime_task(scan)
+    Run.objects.create(
+        scan=scan,
+        agent_task=task,
+        purpose="validation",
+        status="running",
+        runtime={"base_url": "http://sbx", "sessions": {}},
+    )
+    seen = []
+
+    def reply(status=200, body="", cookies=()):
+        return {
+            "status": status,
+            "headers": {},
+            "body": body,
+            "truncated": False,
+            "elapsed_ms": 1,
+            "set_cookies": list(cookies),
+        }
+
+    def fake_http(base_url, method, path, headers, data):
+        seen.append((method, path, headers, data))
+        if path == "/accounts/login/" and method == "GET":
+            form = '<input type="hidden" name="csrfmiddlewaretoken" value="formtok">'
+            return reply(body=form, cookies=["csrftoken=cookietok; Path=/"])
+        if path == "/accounts/login/":
+            assert parse_qs(data.decode())["csrfmiddlewaretoken"] == ["formtok"]
+            assert headers["x-csrftoken"] == "formtok"
+            assert headers["cookie"] == "csrftoken=cookietok"
+            return reply(302, cookies=["csrftoken=newtok; Path=/", "sessionid=s1; HttpOnly"])
+        return reply(body="{}")
+
+    monkeypatch.setattr(runtime, "_http", fake_http)
+    result = execute_tool(
+        "send_http_request",
+        {"method": "POST", "path": "/api/orders/2/", "as_user": "alice"},
+        caller="validation",
+        agent_task=task,
+    )
+    assert result.ok, result.error
+    method, path, headers, _ = seen[-1]
+    assert headers["cookie"] == "csrftoken=newtok; sessionid=s1"
+    assert headers["x-csrftoken"] == "newtok"  # unsafe method: the post-login token is sent
+    assert result.output["request"]["headers"]["x-csrftoken"] == "<csrf token>"

@@ -181,3 +181,18 @@ def test_model_is_told_to_submit_near_the_iteration_limit(task, workspace):
     set_script("investigation", script)
     run_agent(task, AgentSpec(key="investigation", system_prompt="x", max_iterations=4), "go")
     assert "call submit_result now" in seen[0]
+
+
+def test_cancelled_task_stops_calling_the_model(task):
+    calls = []
+
+    def script(system, messages, tools, context):
+        calls.append(context["iteration"])
+        task.scan.status = "cancelled"
+        task.scan.save(update_fields=["status"])
+        return respond("still thinking")
+
+    set_script("investigation", script)
+    with pytest.raises(AgentRunError) as exc:
+        run_agent(task, SPEC, "go")
+    assert exc.value.code == "cancelled" and calls == [1]

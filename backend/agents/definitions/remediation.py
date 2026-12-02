@@ -17,7 +17,7 @@ from agents.definitions.heuristic_fixes import suggest
 from agents.handlers import handler
 from agents.models import AgentTask, TaskStatus, TaskType
 from agents.runtime import AgentRunError, AgentSpec, load_prompt, run_agent
-from agents.schemas import AgentResult
+from agents.schemas import AgentResult, EvidenceItem
 from remediation.models import Patch
 from scans.workspace import repo_dir
 from tools.executor import execute_tool
@@ -174,13 +174,33 @@ def generate_patch(task) -> AgentResult:
     try:
         result = run_agent(task, SPEC, prompt)
         output = RemediationOutput.model_validate(result.output)
+        if output.patch_id is None and not Patch.objects.filter(created_by_task=task).exists():
+            # The model claimed a result but never called create_patch (seen with qwen3:8b).
+            raise AgentRunError("no_patch", "the model finished without creating a patch")
     except AgentRunError as exc:
         result, output = _deterministic_fallback(task, context, exc)
     created = Patch.objects.filter(created_by_task=task).order_by("-version")
     patch = created.filter(pk=output.patch_id).first() if output.patch_id else created.first()
+    notes = output.notes
+    if patch is None:
+        # No safe automatic fix: hand the developer concrete steps instead (D-047).
+        from agents.definitions.fix_guidance import as_text, guidance
+
+        advice = guidance(task.finding, repo_dir(task.scan_id))
+        notes = f"No safe automatic fix for this code. {advice['summary']}"
+        result.evidence = [
+            *result.evidence,
+            EvidenceItem(
+                kind="reasoning",
+                supports="neutral",
+                summary=as_text(advice)[:2000],
+                content={"fix_guidance": advice},
+            ),
+        ]
     result.output = {
         "patch_id": patch.pk if patch else None,
-        "notes": output.notes,
+        "notes": notes[:2000],
         "version": patch.version if patch else None,
+        "manual_fix": patch is None,
     }
     return result

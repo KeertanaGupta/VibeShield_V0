@@ -344,3 +344,76 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - **Agent loop:** when two or fewer iterations are left, the tool reply tells the model to call `submit_result` now. Small local models otherwise keep exploring until they hit the cap (seen in scan S-16).
   - **Benchmarks:** listed when the folder has `VULNERABILITIES.md` and `ground_truth.json` (no longer `package.json`). New benchmark `flask-tasks`.
 - **Reason:** Python (Flask, FastAPI, Django) is the most common non-JavaScript backend in AI-generated apps.
+
+## D-042 — Python fixes without depending on the model
+- **Date:** 2026-12-02 · **Status:** Accepted (scan S-17 showed `qwen3:8b` failing on Python IDOR and SQL-injection fixes)
+- **Decision:**
+  - **Deterministic Python fixers** (`agents/definitions/python_fixes.py`). They are offered to the Remediation agent as `suggested_edits` and applied by its fallback:
+    - **IDOR:** add an ownership condition to the route's existing not-found check (`if row is None or row["user_id"] != g.user["id"]:`), reusing the route's own 404 response. The current user is taken from the code: FastAPI `Depends(get_current_user)`, Flask `g.user` or `current_user`, Django `request.user`. For Django, `get_object_or_404(Model, pk=pk)` / `Model.objects.get(...)` get the model's user foreign key, e.g. `owner=request.user`.
+    - **SQL injection:** f-string SQL becomes a parameterised query. Placeholders are `?` for sqlite3 and `%s` for psycopg/MySQL drivers. Quoted `'%{q}%'` becomes the parameter `f"%{q}%"`.
+    - **Secrets:** `SECRET_KEY = "..."` / `app.config["SECRET_KEY"] = "..."` become `os.environ["SECRET_KEY"]`, adding `import os` if needed. The verification sandbox supplies a random test value for any `os.environ` / `os.getenv` name a patch adds.
+    - **Dependencies:** pin the fixed version in `requirements.txt`. Node dependency fixes now edit the `package.json` of the app that owns the lockfile (monorepos).
+  - **No patch means failure:** if the model "succeeds" without calling `create_patch`, the deterministic fallback runs.
+  - **New Semgrep rules** (20 rule tests pass): `python.hardcoded-secret` (keys such as SECRET_KEY, PASSWORD, API_KEY, TOKEN; obvious placeholders are skipped) and `python.django-idor-missing-owner-filter`.
+  - **Django route mapping:** a `path()` route in `urls.py` is resolved to its view function, so findings in `views.py` get the route, method and decorators.
+- **Reason:** a fix shouldn't depend on a small local model getting it right. Verification (tests plus the exploit replay) still decides whether a patch is accepted.
+
+## D-043 — Real Python monorepos: several backends, Django, local LLMs
+- **Date:** 2026-12-02 · **Status:** Accepted (Keertana's project: Django + FastAPI + React + Ollama)
+- **Decision:**
+  - **One sandbox per backend:** a finding is validated and verified against the backend that contains its file (`sandbox/targets.py`). The top-level scan settings describe the primary app. A new setting, `app_overrides[<folder>]`, can give another app its own start/build/setup commands, env, port, health path and test accounts. Anything not set is inferred and never copied from the primary app. The dashboard has a "Per-app settings" JSON box.
+  - **Setup commands run in the app's own container,** right before it starts (`sh -c 'set -e; …; exec "$@"'` with each command re-validated and quoted). Migrations into SQLite now persist; before this they ran in a throwaway container. Health-check time grows by 120 s per setup command.
+  - **Django defaults:** with no setup configured, run `python manage.py migrate --noinput`; set `DJANGO_ALLOWED_HOSTS=*` and `ALLOWED_HOSTS=*` unless the owner set them. Tests run with `manage.py test` unless pytest-django is configured.
+  - **CSRF-protected session logins (Django, and others using a CSRF cookie or hidden form field):** VibeShield first GETs the login page, sends the token back (form field, `X-CSRFToken` and cookie) and keeps the rotated token for later unsafe requests. The token is redacted in tool output.
+  - **Offline Ollama stand-in:** the new `ollama` service runs a small stdlib server inside the app's containers on `127.0.0.1:11434`, and sets `OLLAMA_HOST`/`OLLAMA_BASE_URL`. It answers Ollama and OpenAI-style `/v1` requests with fixed replies and deterministic embeddings. It runs no model and makes no network calls. Sandbox base image is now `vibeshield-sandbox-base:2`.
+  - **New benchmark `ai-workspace`:** Django (`web/`) + FastAPI calling Ollama (`ai/`) + React (`frontend/`).
+- **Still not supported:** apps that need a real LLM's answers to pass their tests; Django URL `include()` prefixes (routes inside included url files are mapped without the prefix); OAuth/SSO logins.
+
+## D-044 — Back to the built-in deterministic agents (no model) by default
+- **Date:** 2026-12-02 · **Status:** Accepted (Keertana: Ollama scans take too long)
+- **Decision:** `.env` uses `LLM_PROVIDER=mock` and `EMBEDDING_PROVIDER=fake` again. The Ollama lines stay in `.env`, commented out. The agents run their deterministic logic: route mapping, rule-based analysis, attack playbooks and the built-in fixers (D-042). The whole loop (scan → validate → fix → test → human approval → PR) needs no model. Ollama (`LLM_PROVIDER=ollama`) or Claude (`LLM_PROVIDER=anthropic` with the owner's own key in `.env`) can still be switched on.
+- **Trade-off:** flaws without a built-in fixer are found and reported but end as "fix failed (needs an LLM)". The Analyzer keeps every scanner hit, because there is no model to judge false positives.
+
+## D-045 — Install dependencies once per scan
+- **Date:** 2026-12-02 · **Status:** Accepted (sandbox installs took nearly all of a 13-minute scan)
+- **Decision:** the first sandbox of a scan saves an image with the installed dependencies, tagged `vibeshield-sbx-cache:s<scan>-<hash>`. The hash covers every dependency file (`package.json`, lockfiles, `requirements*.txt`, `pyproject.toml`, …), the install script and the base image. Later sandboxes of the same scan whose dependency files hash the same start from that image and only receive the current (possibly patched) source and build step. A patch that changes a dependency file changes the hash, so dependencies are installed fresh. Caches are per scan (never shared between projects), removed once their scan is no longer running, and removed by the reaper on worker start.
+
+## D-046 — Zero-configuration scans
+- **Date:** 2026-12-02 · **Status:** Accepted (Keertana: developers will not fill in sandbox settings)
+- **Decision:** a developer creates a project, connects a repository and clicks **Start scan**. The sandbox settings are now an optional, collapsed "Advanced settings" section. Anything left on its default is detected (`sandbox/autodetect.py`):
+  - **Start, build and port:** the start script or entry file; `npm run build` when the start script runs compiled output; the port from `listen(…)` / `PORT || …`; Python frameworks as in D-041.
+  - **Services:** from the dependencies. `pg`/`psycopg` → postgres, `mysql2`/`pymysql` → mysql, `mongoose`/`pymongo` → mongo, `redis`/`ioredis`/`celery` → redis, `ollama` or `11434` in the code → the Ollama stand-in. Also the Prisma provider.
+  - **Setup:** `migrate`/`seed` scripts, `prisma db push`, Django `migrate`, `alembic upgrade head`.
+  - **Login and sign-up routes:** from the mapped routes (`/login`, `/signin`, `/token`, `/auth`, …; `/register`, `/signup`, …). Django's `django.contrib.auth.urls` gives `/…/login/`.
+  - **Test users:** when none are configured, VibeShield makes two throwaway accounts per sandbox (`vs_alice`, `vs_bob`, random passwords). They're created through the app's own sign-up route (JSON, then form), or for Django through its user model before start-up.
+  - **Login mode "auto"** (the new default): send username and email plus password as JSON, then as a form (with a CSRF token if the login page has one), and accept a bearer token from common response fields or a new session cookie.
+  - **IDOR playbook:** if the victim owns nothing yet, it first creates a record as the victim through the app's own create route.
+  - **No live check possible** (no sign-up route, the app won't start, …): if the investigation supports the finding, it is confirmed from static evidence and fixed. The fix is verified by tests plus a scanner re-scan. Otherwise it stays "unvalidated" for a human.
+  - `scan_benchmark <app> --zero-config` scans a benchmark the way a real repository is scanned, ignoring its documented settings and seeded users.
+
+## D-047 — Fixes that work on real repositories; "manual fix needed" instead of "fix failed"
+- **Date:** 2026-12-03 · **Status:** Accepted (TaskFlow scan: only 1 of 19 findings was fixed)
+- **Decision:**
+  - **Indirect dependencies:** a vulnerable package that a dependency pulls in (body-parser under express, postcss under vite, …) is fixed with the package manager's own override: npm `overrides`, Yarn `resolutions`, pnpm `pnpm.overrides`. The override goes in the `package.json` of the app that owns the lockfile. Python already got a `pkg>=fixed` constraint in `requirements.txt`. Verification reinstalls, starts and tests the app, so an incompatible override is caught.
+  - **New finding status `manual_fix` ("Manual fix needed")** for findings where no safe automatic fix exists. The finding gets step-by-step guidance specific to its framework, file and route (`agents/definitions/fix_guidance.py`), shown as a "How to fix this" panel. `fix_failed` now only means a fix was written but did not pass verification.
+  - **Apps with no authentication at all:** no auth middleware, no login route and no auth library. Here "missing ownership check" hits are really one problem, missing authentication (CWE-306, OWASP A07). They are merged into one finding listing every affected endpoint. It's proven by reading a record with no login (`unauthenticated` playbook) and ends as "manual fix needed", with guidance for adding login. That is a design change VibeShield does not make automatically.
+  - Two scanners reporting the same flaw on the same line become one finding.
+  - A scan cancelled while an agent runs stops that agent at its next step.
+
+## D-048 — Dashboard redesign: decide at a glance
+- **Date:** 2026-12-03 · **Status:** Accepted (Keertana's inspiration image)
+- **Decision:**
+  - **Look:** a deep-green sidebar (Overview · Scans · Findings), a warm off-white canvas and white rounded cards. Lime marks the active item. Amber means "needs you", green means done or safe, sky means manual fix, red means danger. Light theme only.
+  - **Plain-English statuses** everywhere (`lib/labels.ts`), e.g. "Ready for your review", "Manual fix needed", "Not a real issue", "Fix didn't pass tests".
+  - **Every list is grouped by what the user must do:** Needs your review · Manual fix needed · In progress · Done · Dismissed. The most urgent group is shown first.
+  - **Overview:** greeting, four tiles (projects, needs review, manual fixes, PRs opened), a latest-scan panel with the 8-stage pipeline, "what needs you", project cards and recent findings.
+  - **Scan page:** a pipeline stepper (Mapping → Detection → Investigation → Validation → Remediation → Testing → Review → PR) derived from the agents' real tasks, a progress ring with the current step in words, decision tiles, findings, the six agents' status and a live activity log.
+  - **Finding page:** one decision panel at the top. It shows one of:
+    - approve/reject, with a checklist: "attack worked → attack blocked", tests passed, nothing pushed before approval;
+    - the PR link;
+    - step-by-step guidance;
+    - "agents are working".
+
+    Below that, tabs: Overview, Fix (diff with line colours and test checks), Evidence and Activity.
+  - **Project page:** a connect card (GitHub or a practice app), then a "Connected · Ready to scan" card with one Start scan button, scan history, AI security memory and the collapsed Advanced settings.
+  - **New API endpoint** `GET /api/findings/` returns the findings from the latest scan of each project.

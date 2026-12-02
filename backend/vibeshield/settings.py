@@ -151,7 +151,7 @@ OSV_DOWNLOAD_DB = env_bool("OSV_DOWNLOAD_DB", True)  # refresh the offline DB be
 # --- Sandbox (Feature 7, D-007, D-015) ---
 SANDBOX_DOCKER_HOST = env("DOCKER_HOST", "tcp://docker-proxy:2375")
 # Node 24 + Python 3.12 image built from sandbox/Dockerfile (D-041)
-SANDBOX_BASE_IMAGE = env("SANDBOX_BASE_IMAGE", "vibeshield-sandbox-base:1")
+SANDBOX_BASE_IMAGE = env("SANDBOX_BASE_IMAGE", "vibeshield-sandbox-base:2")
 SANDBOX_BUILD_NETWORK = "vibeshield_sandbox_build"  # egress for the package registry only
 SANDBOX_RUN_NETWORK = "vibeshield_sandbox_run"  # internal: no internet, no core services
 SANDBOX_CPUS = 1.0

@@ -121,3 +121,32 @@ class FindingDetailSerializer(serializers.ModelSerializer):
 class ReviewSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=["approved", "rejected"])
     comment = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+
+
+class FindingSummarySerializer(serializers.ModelSerializer):
+    """Row for the cross-project findings list (dashboard)."""
+
+    project = serializers.IntegerField(source="scan.project_id", read_only=True)
+    project_name = serializers.CharField(source="scan.project.name", read_only=True)
+
+    class Meta:
+        model = Finding
+        fields = [
+            "id",
+            "scan",
+            "project",
+            "project_name",
+            "category",
+            "title",
+            "severity",
+            "confidence",
+            "status",
+            "file_path",
+            "start_line",
+            "route",
+            "http_method",
+            "owasp_category",
+            "cwe_id",
+            "source",
+        ]
+        read_only_fields = fields

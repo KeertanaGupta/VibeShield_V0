@@ -4,12 +4,32 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Suspense, useState } from "react";
 
+import { Arrow, Book, CheckCircle, Github, Radar, Shield } from "@/components/icons";
 import ScanSettingsForm from "@/components/scan-settings-form";
 import Shell from "@/components/shell";
-import { Button, Card, ErrorText, Input, Label, PageHeader, StatusBadge, timeAgo } from "@/components/ui";
+import { Button, Card, CardTitle, EmptyState, ErrorText, Input, Label, Notice, PageHeader, StatusBadge, timeAgo } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { usePoll } from "@/lib/hooks";
 import type { Benchmark, Project, Scan } from "@/lib/types";
+
+function ProviderTile({ active, onClick, icon, title, hint }: { active: boolean; onClick: () => void; icon: React.ReactNode; title: string; hint: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex flex-1 items-center gap-3 rounded-xl border p-3 text-left transition ${
+        active ? "border-forest-600 bg-lime-200/40 ring-2 ring-lime-300" : "border-line bg-white hover:bg-canvas"
+      }`}
+    >
+      <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-ink ring-1 ring-line">{icon}</span>
+      <span>
+        <span className="block text-sm font-semibold">{title}</span>
+        <span className="block text-xs text-muted">{hint}</span>
+      </span>
+      {active && <CheckCircle className="ml-auto h-5 w-5 text-forest-600" />}
+    </button>
+  );
+}
 
 function ConnectRepository({ project, onDone }: { project: Project; onDone: () => void }) {
   const [provider, setProvider] = useState<"github" | "local">("github");
@@ -38,30 +58,23 @@ function ConnectRepository({ project, onDone }: { project: Project; onDone: () =
 
   return (
     <Card>
-      <h2 className="mb-3 font-medium">{project.repository ? "Change repository" : "Connect a repository"}</h2>
-      <form onSubmit={connect} className="flex flex-col gap-3">
-        <div className="flex gap-4 text-sm">
-          <label className="flex items-center gap-1.5">
-            <input type="radio" checked={provider === "github"} onChange={() => setProvider("github")} /> GitHub
-          </label>
-          <label className="flex items-center gap-1.5">
-            <input type="radio" checked={provider === "local"} onChange={() => setProvider("local")} /> Benchmark app
-          </label>
+      <CardTitle>{project.repository ? "Change repository" : "Connect a repository"}</CardTitle>
+      <form onSubmit={connect} className="flex flex-col gap-4">
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <ProviderTile active={provider === "github"} onClick={() => setProvider("github")} icon={<Github className="h-5 w-5" />} title="GitHub" hint="A repository you own" />
+          <ProviderTile active={provider === "local"} onClick={() => setProvider("local")} icon={<Book className="h-5 w-5" />} title="Practice app" hint="Built-in vulnerable demo" />
         </div>
         {provider === "github" ? (
           <div>
-            <Label>Repository (owner/name or URL)</Label>
-            <Input value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="you/your-app" required />
-            <p className="mt-1 text-xs text-zinc-500">
-              Only repositories your GitHub account can push to are accepted. VibeShield checks this with the token in
-              <code className="mx-1">.env</code>.
-            </p>
+            <Label>Repository</Label>
+            <Input value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="your-name/your-app" required />
+            <p className="mt-1.5 text-xs text-muted">Only repositories your GitHub token can push to are accepted.</p>
           </div>
         ) : (
           <div>
-            <Label>Benchmark app (intentionally vulnerable, local only)</Label>
+            <Label>Practice app</Label>
             <select
-              className="w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+              className="w-full rounded-xl border border-line bg-white px-3.5 py-2 text-sm outline-none focus:border-forest-500 focus:ring-2 focus:ring-lime-300"
               value={benchmark}
               onChange={(e) => setBenchmark(e.target.value)}
               required
@@ -84,6 +97,15 @@ function ConnectRepository({ project, onDone }: { project: Project; onDone: () =
       </form>
     </Card>
   );
+}
+
+function scanSummary(scan: Scan) {
+  const c = scan.finding_counts ?? {};
+  const total = Object.values(c).reduce((a, b) => a + b, 0);
+  const bits = [`${total} finding${total === 1 ? "" : "s"}`];
+  if (c.fixed) bits.push(`${c.fixed} to review`);
+  if (c.pr_opened) bits.push(`${c.pr_opened} PR`);
+  return bits.join(" · ");
 }
 
 function ProjectDetail({ id }: { id: string }) {
@@ -109,84 +131,106 @@ function ProjectDetail({ id }: { id: string }) {
 
   function connected() {
     setChanging(false);
-    setNotice("Repository connected. Click “Start scan” to run VibeShield on it.");
+    setNotice("Repository connected. Press “Start scan”, no setup needed.");
     reload();
   }
 
   if (error) return <ErrorText error={error.message} />;
-  if (!project) return <p className="text-sm text-zinc-500">Loading…</p>;
+  if (!project) return <p className="text-sm text-muted">Loading…</p>;
   const repo = project.repository;
+  const ready = Boolean(repo?.authorized_at);
 
   return (
     <>
-      <PageHeader title={project.name} back={{ href: "/projects/", label: "Projects" }}>
-        <Button onClick={startScan} disabled={!repo?.authorized_at || starting}>
-          {starting ? "Starting…" : "Start scan"}
-        </Button>
+      <PageHeader
+        title={project.name}
+        crumbs={[{ label: "Overview", href: "/projects/" }, { label: project.name }]}
+        subtitle={repo ? `${repo.owner}/${repo.name}` : "No repository connected yet"}
+      >
+        {ready && (
+          <Button onClick={startScan} disabled={starting}>
+            <Radar /> {starting ? "Starting…" : "Start scan"}
+          </Button>
+        )}
       </PageHeader>
-      {notice && (
-        <p className="mb-4 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-          ✓ {notice}
-        </p>
-      )}
-      <ErrorText error={scanError} />
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="flex flex-col gap-4">
-          <Card>
-            <h2 className="mb-2 font-medium">Repository</h2>
-            {repo ? (
-              <dl className="grid grid-cols-[8rem_1fr] gap-y-1 text-sm">
-                <dt className="text-zinc-500">Source</dt>
-                <dd>{repo.provider === "local" ? "Benchmark app" : "GitHub"}</dd>
-                <dt className="text-zinc-500">Name</dt>
-                <dd>
-                  {repo.owner}/{repo.name}
-                </dd>
-                <dt className="text-zinc-500">Branch</dt>
-                <dd>{repo.default_branch}</dd>
-                <dt className="text-zinc-500">Authorized</dt>
-                <dd>{repo.authorized_at ? `yes (${String(repo.authorization_evidence.method ?? "")})` : "no"}</dd>
-              </dl>
-            ) : (
-              <p className="text-sm text-zinc-500">None yet. Connect a repository below.</p>
-            )}
-            {repo?.authorized_at && (
-              <div className="mt-4 flex items-center gap-3">
-                <Button onClick={startScan} disabled={starting}>
-                  {starting ? "Starting…" : "Start scan"}
-                </Button>
-                {!changing && (
-                  <button className="text-sm text-zinc-500 underline" onClick={() => setChanging(true)}>
-                    Change repository
-                  </button>
-                )}
+
+      <div className="mb-4 flex flex-col gap-3">
+        {notice && <Notice>✓ {notice}</Notice>}
+        <ErrorText error={scanError} />
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-5">
+        <div className="flex min-w-0 flex-col gap-5 lg:col-span-3">
+          {repo && !changing && (
+            <Card>
+              <div className="flex flex-wrap items-center gap-4">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-forest-900 text-white">
+                  {repo.provider === "github" ? <Github className="h-6 w-6" /> : <Book className="h-6 w-6" />}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-lg font-semibold">{repo.name}</span>
+                    {ready && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200">
+                        <CheckCircle className="h-3.5 w-3.5" /> Connected
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-sm text-muted">
+                    {repo.owner} · branch {repo.default_branch || "main"} · {repo.provider === "github" ? "GitHub" : "practice app"}
+                  </div>
+                </div>
+                <button className="text-sm text-muted underline-offset-2 hover:text-ink hover:underline" onClick={() => setChanging(true)}>
+                  Change
+                </button>
               </div>
-            )}
-          </Card>
+              {ready && (
+                <div className="mt-5 flex flex-wrap items-center gap-4 rounded-xl bg-lime-200/35 p-4">
+                  <Shield className="h-6 w-6 text-forest-700" />
+                  <div className="min-w-0 flex-1 text-sm">
+                    <div className="font-medium">Ready to scan</div>
+                    <div className="text-muted">VibeShield installs, runs and tests your app in an isolated sandbox. Nothing to configure.</div>
+                  </div>
+                  <Button onClick={startScan} disabled={starting}>
+                    {starting ? "Starting…" : "Start scan"} <Arrow />
+                  </Button>
+                </div>
+              )}
+            </Card>
+          )}
           {(!repo || changing) && <ConnectRepository project={project} onDone={connected} />}
-          <ScanSettingsForm key={project.id} project={project} onSaved={reload} />
+          <SecurityMemory id={id} />
         </div>
-        <Card>
-          <h2 className="mb-2 font-medium">Scans</h2>
+
+        <Card className="min-w-0 lg:col-span-2">
+          <CardTitle>Scan history</CardTitle>
           {scans?.length ? (
-            <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+            <ul className="flex flex-col gap-2">
               {scans.map((scan) => (
                 <li key={scan.id}>
-                  <Link href={`/scans/${scan.id}/`} className="flex items-center justify-between py-2 text-sm hover:underline">
-                    <span>
-                      Scan #{scan.id} · {timeAgo(scan.created_at)}
-                    </span>
+                  <Link href={`/scans/${scan.id}/`} className="flex items-center gap-3 rounded-xl border border-line p-3 transition hover:border-forest-500/50 hover:bg-lime-200/20">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium">Scan #{scan.id}</div>
+                      <div className="truncate text-xs text-muted">
+                        {timeAgo(scan.created_at)} · {scanSummary(scan)}
+                      </div>
+                    </div>
                     <StatusBadge status={scan.status} />
                   </Link>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-zinc-500">No scans yet.</p>
+            <EmptyState icon={<Radar className="h-5 w-5" />} title="No scans yet">
+              {ready ? "Press Start scan to run the first one." : "Connect a repository first."}
+            </EmptyState>
           )}
         </Card>
       </div>
-      <SecurityMemory id={id} />
+
+      <div className="mt-5">
+        <ScanSettingsForm key={project.id} project={project} onSaved={reload} />
+      </div>
     </>
   );
 }
@@ -202,27 +246,26 @@ function SecurityMemory({ id }: { id: string }) {
   const { data } = usePoll<SecurityRules>(`/api/projects/${id}/security-rules/`, 15000);
   if (!data) return null;
   return (
-    <Card className="mt-4">
-      <h2 className="font-medium">AI security memory</h2>
-      <p className="mb-3 text-sm text-zinc-500">
-        Rules learned from verified fixes. On approval they are written into {data.files.map((f) => f).join(", ")} (a
-        VibeShield-managed section) so AI coding assistants do not repeat the mistake.
+    <Card>
+      <CardTitle>AI security memory</CardTitle>
+      <p className="mb-3 text-sm text-muted">
+        Rules learned from verified fixes. Approved pull requests add them to {data.files.join(", ")} so AI coding
+        assistants don&apos;t repeat the mistake.
       </p>
       {data.rules.length ? (
-        <ol className="list-decimal space-y-2 pl-5 text-sm">
-          {data.rules.map((rule) => (
-            <li key={rule.id}>
-              <span className="font-medium">{rule.title}</span>{" "}
-              <span className="text-xs text-zinc-500">
-                {rule.category.replaceAll("_", " ")} · {rule.cwe_id}
-              </span>
-              <p>{rule.rule}</p>
-              {rule.example && <p className="text-xs text-zinc-500">{rule.example}</p>}
+        <ol className="flex flex-col gap-2">
+          {data.rules.map((rule, i) => (
+            <li key={rule.id} className="flex gap-3 rounded-xl bg-canvas p-3 text-sm">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-lime-300 text-xs font-bold text-forest-900">{i + 1}</span>
+              <div>
+                <div className="font-medium">{rule.title}</div>
+                <p className="text-muted">{rule.rule}</p>
+              </div>
             </li>
           ))}
         </ol>
       ) : (
-        <p className="text-sm text-zinc-500">No rules yet — they appear when a fix is verified.</p>
+        <p className="text-sm text-muted">No rules yet. They appear when a fix is verified.</p>
       )}
     </Card>
   );
@@ -236,7 +279,7 @@ function ProjectPageContent() {
 export default function ProjectPage() {
   // useParams() is runtime data: keep it inside a Suspense boundary (Next.js 16 cacheComponents).
   return (
-    <Suspense fallback={<p className="p-8 text-sm text-zinc-500">Loading…</p>}>
+    <Suspense fallback={<p className="p-8 text-sm text-muted">Loading…</p>}>
       <ProjectPageContent />
     </Suspense>
   );

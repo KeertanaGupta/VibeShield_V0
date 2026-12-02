@@ -102,6 +102,20 @@ def _render_tool_output(result) -> tuple[str, bool]:
     return json.dumps({"status": result.status, "error": result.error}), True
 
 
+def _cancelled(agent_task) -> bool:
+    """True once the orchestrator has cancelled this task or its scan (read-only check)."""
+    from django.db.models import Q
+
+    from agents.models import AgentTask, TaskStatus
+    from scans.models import ScanStatus
+
+    return (
+        AgentTask.objects.filter(pk=agent_task.pk)
+        .filter(Q(status=TaskStatus.CANCELLED) | Q(scan__status=ScanStatus.CANCELLED))
+        .exists()
+    )
+
+
 def run_agent(
     agent_task, spec: AgentSpec, user_message: str, *, gateway: LLMGateway | None = None
 ) -> AgentResult:
@@ -137,6 +151,9 @@ def run_agent(
 
     try:
         for iteration in range(1, spec.max_iterations + 1):
+            if _cancelled(agent_task):
+                # The scan was cancelled while this agent ran: stop calling the model.
+                raise AgentRunError("cancelled", "the task was cancelled")
             run.iterations = iteration
             response = gateway.complete(
                 system=system,

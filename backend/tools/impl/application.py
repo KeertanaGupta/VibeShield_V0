@@ -258,6 +258,65 @@ def python_routes(text: str, rel: str) -> list[dict]:
     return routes
 
 
+DJANGO_METHOD_DECORATOR = re.compile(
+    r"@(?:require_(?P<one>GET|POST|safe)|require_http_methods\(\s*\[(?P<many>[^\]]*)\])"
+)
+
+
+def resolve_django_views(routes: list[dict], root: Path) -> None:
+    """Point each Django URL pattern at its view function (D-043): findings live in views.py,
+    not urls.py, so the route must carry the view's file and line, its decorators and its
+    methods (Django patterns accept any method; `require_*` decorators narrow it)."""
+    cache: dict[Path, str] = {}
+
+    def text_of(path: Path) -> str:
+        if path not in cache:
+            cache[path] = path.read_text(encoding="utf-8", errors="replace")
+        return cache[path]
+
+    extra: list[dict] = []
+    for route in routes:
+        if route.get("framework") != "django" or not route.get("view"):
+            continue
+        parts = route["view"].split(".")
+        name = parts[-1]
+        if name in {"as_view", "include"}:
+            continue
+        module = parts[-2] if len(parts) > 1 else "views"
+        urls_dir = (root / route["file"]).parent
+        candidates = [urls_dir / f"{module}.py", *sorted(urls_dir.parent.glob(f"*/{module}.py")),
+                      *sorted(urls_dir.glob(f"*/{module}.py"))]
+        for candidate in candidates:
+            if not candidate.is_file():
+                continue
+            text = text_of(candidate)
+            match = re.search(rf"^def {re.escape(name)}\(", text, re.M)
+            if match is None:
+                continue
+            lines = text.splitlines()
+            line_no = text.count(chr(10), 0, match.start()) + 1
+            decorators, index = [], line_no - 2
+            while index >= 0 and lines[index].lstrip().startswith("@"):
+                decorators.append(lines[index].strip())
+                index -= 1
+            route["declared_in"] = f"{route['file']}:{route['line']}"
+            route["file"] = candidate.relative_to(root).as_posix()
+            route["line"] = index + 2  # first decorator (or the def) of the view
+            route["middlewares"] = [re.match(r"@([\w.]+)", d).group(1).split(".")[-1]
+                                    for d in decorators]
+            methods = ["GET"]
+            for decorator in decorators:
+                found = DJANGO_METHOD_DECORATOR.match(decorator)
+                if found and found["one"]:
+                    methods = ["GET"] if found["one"] in {"GET", "safe"} else ["POST"]
+                elif found and found["many"]:
+                    methods = [m.strip(" '\"").upper() for m in found["many"].split(",") if m]
+            route["method"] = methods[0]
+            extra += [{**route, "method": m} for m in methods[1:]]
+            break
+    routes.extend(extra)
+
+
 @tool("discover_routes", NoArgs, needs_workspace=True)
 def discover_routes(ctx: ToolContext, args: NoArgs) -> dict:
     assert ctx.workspace is not None
@@ -300,6 +359,7 @@ def discover_routes(ctx: ToolContext, args: NoArgs) -> dict:
                     "framework": "express",
                 }
             )
+    resolve_django_views(routes, root)
     for route in routes:
         prefix = mounts.get(route.get("router", ""), "")
         if prefix and not route["path"].startswith(prefix):

@@ -23,15 +23,21 @@ class Command(BaseCommand):
         parser.add_argument("app")
         parser.add_argument("--user", default=os.environ.get("DEV_USERNAME", "keertana"))
         parser.add_argument("--timeout", type=int, default=900)
+        parser.add_argument(
+            "--zero-config",
+            action="store_true",
+            help="scan like a real repository: no benchmark settings or seeded test users",
+        )
 
-    def handle(self, *args, app: str, user: str, timeout: int, **options):
+    def handle(self, *args, app: str, user: str, timeout: int, zero_config: bool, **options):
         owner = User.objects.filter(username=user).first()
         if owner is None:
             raise CommandError(f"user {user!r} not found (run seed_dev_user)")
+        name = f"bench-{app}" + ("-zero" if zero_config else "")
         project, _ = Project.objects.get_or_create(
-            owner=owner, name=f"bench-{app}", defaults={"scan_settings": clean_scan_settings({})}
+            owner=owner, name=name, defaults={"scan_settings": clean_scan_settings({})}
         )
-        connect_local_benchmark(project, owner, app)
+        connect_local_benchmark(project, owner, app, zero_config=zero_config)
         scan = create_scan(owner, project)
         self.stdout.write(f"Scan S-{scan.pk} started for {app}")
         deadline = time.monotonic() + timeout

@@ -13,7 +13,7 @@ const CATEGORIES = [
   ["auth_weakness", "Authentication weaknesses"],
   ["vulnerable_dependency", "Vulnerable dependencies"],
 ] as const;
-const SERVICES = ["postgres", "mysql", "mongo", "redis"] as const;
+const SERVICES = ["postgres", "mysql", "mongo", "redis", "ollama"] as const;
 
 type TestUser = { username: string; password: string; role: string };
 type Settings = {
@@ -29,7 +29,7 @@ type Settings = {
   health_path: string;
   test_accounts: {
     login_path: string;
-    login_mode: "token" | "cookie";
+    login_mode: "auto" | "token" | "cookie";
     login_format: "json" | "form";
     username_field: string;
     password_field: string;
@@ -37,14 +37,15 @@ type Settings = {
     scheme: string;
     users: TestUser[];
   };
+  app_overrides: Record<string, Record<string, unknown>>;
   llm_token_budget: number;
   remediation_max_attempts: number;
 };
 
 const select =
-  "w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-950";
+  "w-full rounded-xl border border-line bg-white px-3.5 py-2 text-sm outline-none focus:border-forest-500 focus:ring-2 focus:ring-lime-300";
 const area =
-  "w-full rounded-md border border-zinc-300 bg-white p-2 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950";
+  "w-full rounded-xl border border-line bg-white p-3 font-mono text-xs outline-none focus:border-forest-500 focus:ring-2 focus:ring-lime-300";
 
 function envToText(env: Record<string, string>) {
   return Object.entries(env)
@@ -69,6 +70,9 @@ export default function ScanSettingsForm({ project, onSaved }: { project: Projec
   const [s, setS] = useState<Settings>(initial);
   const [envText, setEnvText] = useState(envToText(initial.env ?? {}));
   const [setupText, setSetupText] = useState((initial.setup_commands ?? []).join("\n"));
+  const [overridesText, setOverridesText] = useState(
+    Object.keys(initial.app_overrides ?? {}).length ? JSON.stringify(initial.app_overrides, null, 2) : "",
+  );
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -85,9 +89,18 @@ export default function ScanSettingsForm({ project, onSaved }: { project: Projec
     setBusy(true);
     setError(null);
     setSaved(false);
+    let app_overrides: Settings["app_overrides"] = {};
+    try {
+      app_overrides = overridesText.trim() ? JSON.parse(overridesText) : {};
+    } catch {
+      setError("Per-app settings must be valid JSON.");
+      setBusy(false);
+      return;
+    }
     try {
       const scan_settings = {
         ...s,
+        app_overrides,
         env: textToEnv(envText),
         setup_commands: setupText.split("\n").map((l) => l.trim()).filter(Boolean),
         test_accounts: { ...acc, users: acc.users.filter((u) => u.username && u.password) },
@@ -104,17 +117,19 @@ export default function ScanSettingsForm({ project, onSaved }: { project: Projec
 
   return (
     <Card>
-      <h2 className="font-medium">Sandbox settings</h2>
-      <p className="mb-4 text-sm text-zinc-500">
-        How VibeShield builds, starts and logs in to your app inside the isolated sandbox. Use{" "}
-        <strong>test values only</strong> — never production credentials.
-      </p>
+      <details>
+        <summary className="cursor-pointer select-none text-[15px] font-semibold text-ink marker:text-muted">Advanced settings (optional)</summary>
+        <p className="mb-4 mt-2 text-sm text-muted">
+          You don&apos;t need these. VibeShield works out how to install, start and log in to your app, and creates its
+          own throwaway test accounts. Only change something here if a scan reports that your app could not be started.
+          Use <strong>test values only</strong>, never production credentials.
+        </p>
       <form onSubmit={save} className="flex flex-col gap-5 text-sm">
         <fieldset className="grid gap-3 sm:grid-cols-2">
           <div className="sm:col-span-2">
             <Label>App folder (monorepos)</Label>
             <Input value={s.app_root ?? ""} placeholder="auto-detect the backend (e.g. backend, apps/api)" onChange={(e) => setS({ ...s, app_root: e.target.value })} />
-            <p className="mt-1 text-xs text-zinc-500">
+            <p className="mt-1 text-xs text-muted">
               The app the sandbox builds and runs. Every app in the repository is still scanned, and a fix to any app is
               tested in that app.
             </p>
@@ -147,8 +162,10 @@ export default function ScanSettingsForm({ project, onSaved }: { project: Projec
               </label>
             ))}
           </div>
-          <p className="mt-1 text-xs text-zinc-500">
+          <p className="mt-1 text-xs text-muted">
             Started next to the app with test credentials; the app gets DATABASE_URL / REDIS_URL etc. automatically.
+            &quot;ollama&quot; is an offline stand-in on localhost:11434 (also OLLAMA_HOST) with fixed replies, so apps
+            that call a local LLM can start and be tested.
           </p>
         </div>
 
@@ -160,7 +177,25 @@ export default function ScanSettingsForm({ project, onSaved }: { project: Projec
         <div>
           <Label>Environment variables (KEY=value, test values only)</Label>
           <textarea className={area} rows={3} value={envText} placeholder={"SESSION_SECRET=test-only\nDB_HOST={postgres}"} onChange={(e) => setEnvText(e.target.value)} />
-          <p className="mt-1 text-xs text-zinc-500">{"{postgres}, {mysql}, {mongo}, {redis} are replaced with the service's hostname."}</p>
+          <p className="mt-1 text-xs text-muted">{"{postgres}, {mysql}, {mongo}, {redis} are replaced with the service's hostname."}</p>
+        </div>
+
+        <div>
+          <Label>Per-app settings (monorepos with several backends, optional JSON)</Label>
+          <textarea
+            className={area}
+            rows={4}
+            value={overridesText}
+            placeholder={
+              '{\n  "api": {"start_command": "uvicorn main:app --host 0.0.0.0 --port 8000", "app_port": 8000,\n' +
+              '          "test_accounts": {"login_path": "/token", "login_format": "form", "token_field": "access_token", "users": []}}\n}'
+            }
+            onChange={(e) => setOverridesText(e.target.value)}
+          />
+          <p className="mt-1 text-xs text-muted">
+            A finding is tested in the app that contains it. Keys are app folders; each may set start_command,
+            build_command, setup_commands, env, app_port, health_path and test_accounts. Anything not set is inferred.
+          </p>
         </div>
 
         <fieldset className="grid gap-3 sm:grid-cols-3">
@@ -171,7 +206,8 @@ export default function ScanSettingsForm({ project, onSaved }: { project: Projec
           </div>
           <div>
             <Label>Session type</Label>
-            <select className={select} value={acc.login_mode} onChange={(e) => setAcc({ login_mode: e.target.value as "token" | "cookie" })}>
+            <select className={select} value={acc.login_mode} onChange={(e) => setAcc({ login_mode: e.target.value as "auto" | "token" | "cookie" })}>
+              <option value="auto">Automatic (recommended)</option>
               <option value="token">Token in response (Bearer)</option>
               <option value="cookie">Session cookie</option>
             </select>
@@ -200,7 +236,7 @@ export default function ScanSettingsForm({ project, onSaved }: { project: Projec
         </fieldset>
 
         <div>
-          <Label>Test users (at least two for access-control checks)</Label>
+          <Label>Test users (leave empty: VibeShield creates two test accounts itself)</Label>
           <div className="flex flex-col gap-2">
             {acc.users.map((u, i) => (
               <div key={i} className="grid grid-cols-[1fr_1fr_7rem_auto] gap-2">
@@ -242,13 +278,14 @@ export default function ScanSettingsForm({ project, onSaved }: { project: Projec
         </div>
 
         <ErrorText error={error} />
-        {saved && <p className="text-sm text-emerald-600">Saved. The next scan uses these settings.</p>}
+        {saved && <p className="text-sm text-forest-700">Saved. The next scan uses these settings.</p>}
         <div>
           <Button type="submit" disabled={busy}>
             {busy ? "Saving…" : "Save settings"}
           </Button>
         </div>
       </form>
+      </details>
     </Card>
   );
 }

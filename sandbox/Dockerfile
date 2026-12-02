@@ -12,5 +12,7 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && pip install --no-cache-dir --upgrade pip \
     && useradd --create-home --uid 1000 app \
     && mkdir -p /app && chown app:app /app
+# Offline stand-in for Ollama, started next to apps that use the "ollama" service (D-043).
+COPY ollama_stub.py /opt/vibeshield/ollama_stub.py
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app

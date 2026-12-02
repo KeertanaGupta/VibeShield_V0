@@ -12,15 +12,16 @@
 | [`fullstack-notes`](fullstack-notes/) | **Monorepo**: Express backend + Vite/React frontend | IDOR in the API (CWE-639) · XSS in the React UI (CWE-79) |
 | [`invoices-pg`](invoices-pg/) | TypeScript + PostgreSQL + cookie sessions | IDOR on `GET /api/invoices/:id` (CWE-639) · hardcoded session secret (CWE-798) |
 | [`flask-tasks`](flask-tasks/) | **Python**: Flask + SQLite | IDOR (CWE-639) · SQL injection via f-string (CWE-89) · hardcoded `SECRET_KEY` (CWE-798) · PyYAML 5.3.1 (CWE-502) |
+| [`ai-workspace`](ai-workspace/) | **Monorepo**: Django + FastAPI (calls Ollama) + React | IDOR in Django (CWE-639) · SQL injection in FastAPI (CWE-89) · hardcoded Django `SECRET_KEY` (CWE-798) |
 
-Totals so far: 6 apps, 15 vulnerabilities, covering all five categories:
-- broken access control: 5
-- injection: 3
-- exposed secrets: 4
+Totals so far: 7 apps, 18 vulnerabilities, covering all five categories:
+- broken access control: 6
+- injection: 4
+- exposed secrets: 5
 - authentication weaknesses: 1
 - vulnerable dependencies: 2
 
-There is also 1 correctly protected control route, where a report would count as a false positive.
+There are also 2 correctly protected control routes, where a report would count as a false positive.
 
 ## Per-app files
 - `README.md`: what the app is, how to run it, and its test users (seed data only).

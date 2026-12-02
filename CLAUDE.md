@@ -69,6 +69,8 @@ docker compose exec backend python manage.py seed_dev_user --github-username <yo
 docker compose exec backend python manage.py scan_benchmark orders-idor   # full live scan
 docker compose exec backend ruff check .
 docker compose exec frontend npm run lint
+docker compose restart frontend                          # after frontend edits (no hot reload on Windows)
+docker compose exec backend python manage.py scan_benchmark ai-workspace --zero-config   # scan like a real repo
 docker compose down
 ```
 

@@ -335,8 +335,32 @@ def _after_validation(task, result):
         _start_remediation(finding)
     elif outcome == "not_reproduced":
         transition(finding, FS.REJECTED, reason="exploit did not reproduce in sandbox")
+    elif _investigation_supported(finding):
+        # The app could not be attacked in the sandbox (no sign-up route, app would not
+        # start, …) but the code evidence is strong: confirm statically and fix; the fix is
+        # verified by tests plus a scanner re-scan instead of an exploit replay (D-046).
+        transition(
+            finding,
+            FS.CONFIRMED,
+            reason=f"confirmed from static evidence (live check not possible: {outcome})",
+        )
+        _start_remediation(finding)
     else:
         transition(finding, FS.UNVALIDATED, reason=f"validation outcome: {outcome}")
+
+
+def _investigation_supported(finding: Finding) -> bool:
+    investigation = (
+        AgentTask.objects.filter(
+            finding=finding, type=TT.INVESTIGATE_FINDING, status=TaskStatus.COMPLETED
+        )
+        .order_by("-id")
+        .first()
+    )
+    return bool(
+        investigation
+        and (investigation.result or {}).get("output", {}).get("verdict") == "supported"
+    )
 
 
 def _start_remediation(finding: Finding, feedback: dict | None = None) -> None:
@@ -348,7 +372,11 @@ def _after_patch(task, result):
     finding = task.finding
     patch_id = result.output.get("patch_id")
     if not patch_id:
-        transition(finding, FS.FIX_FAILED, reason="remediation produced no patch")
+        transition(
+            finding,
+            FS.MANUAL_FIX,
+            reason="no safe automatic fix for this code; step-by-step guidance attached",
+        )
         return
     transition(finding, FS.TESTING, reason=f"testing patch {patch_id}")
     create_task(task.scan, TT.RUN_TESTS, finding=finding, input={"patch_id": patch_id})

@@ -34,6 +34,9 @@ class FindingStatus(models.TextChoices):
     TESTING = "testing"
     FIXED = "fixed"
     FIX_FAILED = "fix_failed"
+    # No safe automatic fix exists (e.g. the app has no login at all): step-by-step guidance
+    # is attached for a developer (D-047). Not a failure of a tried fix.
+    MANUAL_FIX = "manual_fix"
     APPROVED = "approved"
     PATCH_REJECTED = "patch_rejected"
     PR_OPENED = "pr_opened"

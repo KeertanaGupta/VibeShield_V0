@@ -32,6 +32,7 @@ CWE_TO_OWASP: dict[str, str] = {
     "CWE-285": "A01:2021",
     "CWE-639": "A01:2021",
     "CWE-862": "A01:2021",
+    "CWE-306": "A07:2021",  # missing authentication for a critical function
     "CWE-863": "A01:2021",
     "CWE-942": "A05:2021",
     "CWE-74": "A03:2021",

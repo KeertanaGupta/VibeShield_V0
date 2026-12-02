@@ -1,37 +1,104 @@
 "use client";
 
-import Link from "next/link";
-import { Suspense } from "react";
 import { useParams } from "next/navigation";
+import { Suspense } from "react";
 
+import FindingTable from "@/components/finding-table";
+import { Bug, CheckCircle, Clock, Download, GitPR, Wrench } from "@/components/icons";
+import Pipeline, { STAGES, progressPercent, stageStates } from "@/components/pipeline";
 import Shell from "@/components/shell";
-import { Button, Card, PageHeader, Severity, StatusBadge, timeAgo } from "@/components/ui";
+import { Button, Card, CardTitle, ErrorText, PageHeader, ProgressRing, StatTile, StatusBadge, duration, timeAgo } from "@/components/ui";
 import { api } from "@/lib/api";
 import { usePoll } from "@/lib/hooks";
 import type { AgentTask, Finding, Scan } from "@/lib/types";
 
-const PHASES = ["preparing", "mapping", "detecting", "processing_findings", "done"];
 const ACTIVE = new Set(["queued", "running"]);
 
-function PhaseBar({ scan }: { scan: Scan }) {
-  const current = PHASES.indexOf(scan.phase);
+const TASK_TEXT: Record<string, string> = {
+  PREPARE_REPOSITORY: "Cloning the repository",
+  MAP_APPLICATION: "Mapping the app: frameworks, routes, dependencies",
+  RUN_STATIC_SCANS: "Running Semgrep, gitleaks and osv-scanner",
+  ANALYZE_FINDINGS: "Sorting and de-duplicating scanner results",
+  INVESTIGATE_FINDING: "Investigating a finding in the code",
+  VALIDATE_FINDING: "Trying the attack in the sandbox",
+  GENERATE_PATCH: "Writing a fix",
+  RUN_TESTS: "Testing the fix: app start, your tests, attack replay",
+  RECORD_VERIFICATION: "Recording the verification result",
+  HUMAN_REVIEW: "Waiting for your approval",
+  CREATE_PULL_REQUEST: "Opening a pull request",
+};
+
+function clock(iso: string | null) {
+  return iso ? new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "--:--:--";
+}
+
+function AgentsPanel({ tasks, scan }: { tasks: AgentTask[]; scan: Scan }) {
+  const states = stageStates(tasks, scan);
+  const agents = STAGES.filter((s) => s.key !== "review" && s.key !== "pr"); // the six agents
   return (
-    <ol className="flex flex-wrap gap-2 text-xs">
-      {PHASES.map((phase, index) => (
-        <li
-          key={phase}
-          className={`rounded px-2 py-1 ${
-            index < current || scan.phase === "done"
-              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-              : index === current
-                ? "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300"
-                : "bg-zinc-100 text-zinc-500 dark:bg-zinc-800"
-          }`}
-        >
-          {phase.replaceAll("_", " ")}
-        </li>
-      ))}
-    </ol>
+    <ul className="flex flex-col gap-2">
+      {agents.map((stage) => {
+        const own = tasks.filter((t) => stage.types.includes(t.type));
+        const first = own.map((t) => t.started_at).filter(Boolean).sort()[0] ?? null;
+        const last = own.map((t) => t.finished_at).filter(Boolean).sort().at(-1) ?? null;
+        const state = states[stage.key];
+        const label =
+          state === "running" ? "Running" : state === "done" ? "Completed" : state === "skipped" ? "Not needed" : state === "waiting" ? "Waiting" : "Queued";
+        const color =
+          state === "running" ? "text-amber-600" : state === "done" ? "text-emerald-700" : "text-zinc-400";
+        return (
+          <li key={stage.key} className="flex items-center gap-3 rounded-xl border border-line px-3 py-2.5">
+            <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${state === "done" ? "bg-lime-200 text-forest-800" : state === "running" ? "bg-amber-50 text-amber-600" : "bg-canvas text-zinc-400"}`}>
+              {state === "done" ? <CheckCircle /> : <Clock />}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium">{stage.agent}</div>
+              <div className="truncate text-xs text-muted">
+                {own.length ? `${own.length} task${own.length === 1 ? "" : "s"}` : "No tasks"}
+                {first ? ` · ${duration(first, state === "running" ? null : last)}` : ""}
+              </div>
+            </div>
+            <span className={`text-xs font-medium ${color}`}>{label}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function ActivityLog({ tasks }: { tasks: AgentTask[] }) {
+  const recent = [...tasks].sort((a, b) => b.id - a.id).slice(0, 14);
+  return (
+    <div className="max-h-80 overflow-auto rounded-xl bg-forest-950 p-4 font-mono text-xs leading-6 text-emerald-50/80">
+      {recent.length ? (
+        recent.map((t) => (
+          <div key={t.id} className="flex gap-3">
+            <span className="text-emerald-50/35">[{clock(t.started_at ?? t.created_at)}]</span>
+            <span className="min-w-0 flex-1 truncate">
+              {TASK_TEXT[t.type] ?? t.type}
+              {t.finding ? <span className="text-emerald-50/40"> (F-{t.finding})</span> : null}
+            </span>
+            <span
+              className={
+                t.status === "completed"
+                  ? "text-lime-300"
+                  : t.status === "running" || t.status === "queued"
+                    ? "text-amber-300"
+                    : t.status === "waiting_approval"
+                      ? "text-amber-200"
+                      : t.status === "failed"
+                        ? "text-red-300"
+                        : "text-emerald-50/40"
+              }
+            >
+              {t.status === "waiting_approval" ? "your turn" : t.status}
+            </span>
+          </div>
+        ))
+      ) : (
+        <span className="text-emerald-50/40">Starting…</span>
+      )}
+    </div>
   );
 }
 
@@ -46,113 +113,91 @@ function ScanDetail({ id }: { id: string }) {
     reload();
   }
 
-  if (!scan) return <p className="text-sm text-zinc-500">Loading…</p>;
+  if (!scan) return <p className="text-sm text-muted">Loading…</p>;
+  const counts = scan.finding_counts ?? {};
+  const current = [...(tasks ?? [])].reverse().find((t) => t.status === "running" || t.status === "queued");
+  const percent = progressPercent(tasks, scan);
 
   return (
     <>
-      <PageHeader title={`Scan #${scan.id}`} back={{ href: `/projects/${scan.project}/`, label: scan.project_name }}>
+      <PageHeader
+        crumbs={[{ label: "Scans", href: "/scans/" }, { label: scan.project_name, href: `/projects/${scan.project}/` }, { label: `#${scan.id}` }]}
+        title={<span className="flex flex-wrap items-center gap-3">Security scan #{scan.id} <StatusBadge status={scan.status} /></span>}
+        subtitle={
+          <>
+            {scan.repository}
+            {scan.commit_sha && <span className="font-mono"> @ {scan.commit_sha.slice(0, 8)}</span>} · started {timeAgo(scan.started_at)} · {duration(scan.started_at, scan.finished_at)}
+          </>
+        }
+      >
         {active ? (
           <Button variant="secondary" onClick={cancel}>
             Cancel scan
           </Button>
         ) : (
           <>
-            {/* Feature 17: proof-backed reports */}
-            <a className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700" href={`/api/scans/${id}/report/`} target="_blank" rel="noreferrer">
-              Report (HTML)
+            <a className="inline-flex items-center gap-2 rounded-xl bg-forest-800 px-4 py-2 text-sm font-medium text-white hover:bg-forest-700" href={`/api/scans/${id}/report/?output=pdf`}>
+              <Download /> Report (PDF)
             </a>
-            <a className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700" href={`/api/scans/${id}/report/?output=pdf`}>
-              PDF
+            <a className="rounded-xl border border-line bg-white px-3 py-2 text-sm hover:bg-canvas" href={`/api/scans/${id}/report/`} target="_blank" rel="noreferrer">
+              HTML
             </a>
-            <a className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700" href={`/api/scans/${id}/report/?output=json&download=1`}>
+            <a className="rounded-xl border border-line bg-white px-3 py-2 text-sm hover:bg-canvas" href={`/api/scans/${id}/report/?output=json&download=1`}>
               JSON
             </a>
           </>
         )}
       </PageHeader>
 
-      <div className="flex flex-col gap-4">
-        <Card>
-          <div className="mb-3 flex flex-wrap items-center gap-3">
-            <StatusBadge status={scan.status} />
-            <span className="text-sm text-zinc-500">
-              {scan.repository} {scan.commit_sha && `@ ${scan.commit_sha.slice(0, 10)}`}
-            </span>
-            <span className="ml-auto text-xs text-zinc-400">
-              started {timeAgo(scan.started_at)} · {scan.llm_tokens_used.toLocaleString()} LLM tokens
-            </span>
-          </div>
-          <PhaseBar scan={scan} />
-          {scan.error?.message && <p className="mt-3 text-sm text-red-600">{scan.error.message}</p>}
-        </Card>
-
-        <Card>
-          <h2 className="mb-3 font-medium">Findings</h2>
-          {findings?.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-xs text-zinc-500">
-                  <tr>
-                    <th className="py-1 pr-3">Severity</th>
-                    <th className="py-1 pr-3">Finding</th>
-                    <th className="py-1 pr-3">Location</th>
-                    <th className="py-1 pr-3">OWASP / CWE</th>
-                    <th className="py-1 pr-3">Confidence</th>
-                    <th className="py-1">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                  {findings.map((f) => (
-                    <tr key={f.id}>
-                      <td className="py-2 pr-3">
-                        <Severity level={f.severity} />
-                      </td>
-                      <td className="py-2 pr-3">
-                        <Link href={`/findings/${f.id}/`} className="hover:underline">
-                          {f.title}
-                        </Link>
-                        <div className="text-xs text-zinc-500">{f.category.replaceAll("_", " ")}</div>
-                      </td>
-                      <td className="py-2 pr-3 font-mono text-xs">
-                        {f.route ? `${f.http_method} ${f.route}` : `${f.file_path}${f.start_line ? `:${f.start_line}` : ""}`}
-                      </td>
-                      <td className="py-2 pr-3 text-xs">
-                        {f.owasp_category} {f.cwe_id}
-                      </td>
-                      <td className="py-2 pr-3 text-xs">{Math.round(f.confidence * 100)}%</td>
-                      <td className="py-2">
-                        <StatusBadge status={f.status} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      <Card>
+        <div className="flex flex-col gap-6 md:flex-row md:items-center">
+          <div className="min-w-0 flex-1">
+            <Pipeline tasks={tasks} scan={scan} />
+            <div className="mt-5 flex items-center gap-3 rounded-xl bg-canvas px-4 py-3 text-sm">
+              <Clock className="h-4 w-4 text-muted" />
+              <span className="text-muted">{active ? "Now:" : "Result:"}</span>
+              <span className="font-medium">
+                {active
+                  ? current
+                    ? TASK_TEXT[current.type] ?? current.type
+                    : "Starting…"
+                  : scan.status === "awaiting_review"
+                    ? `${counts.fixed ?? 0} verified fix${counts.fixed === 1 ? "" : "es"} waiting for your approval`
+                    : scan.status === "completed"
+                      ? "Finished"
+                      : scan.status === "cancelled"
+                        ? "Cancelled"
+                        : "Stopped"}
+              </span>
             </div>
-          ) : (
-            <p className="text-sm text-zinc-500">{active ? "No findings yet…" : "No findings."}</p>
-          )}
-        </Card>
+          </div>
+          <div className="flex justify-center">
+            <ProgressRing percent={percent} label={active ? "running" : "done"} />
+          </div>
+        </div>
+        {scan.error?.message && <div className="mt-4"><ErrorText error={scan.error.message} /></div>}
+      </Card>
 
-        <Card>
-          <h2 className="mb-3 font-medium">Agent activity</h2>
-          <ul className="divide-y divide-zinc-200 text-sm dark:divide-zinc-800">
-            {tasks?.map((task) => (
-              <li key={task.id} className="flex flex-wrap items-center gap-3 py-2">
-                <span className="w-14 font-mono text-xs text-zinc-400">T-{task.id}</span>
-                <span className="font-medium">{task.type}</span>
-                <span className="text-xs text-zinc-500">{task.agent ?? "system"}</span>
-                {task.finding && <span className="text-xs text-zinc-500">F-{task.finding}</span>}
-                <span className="text-xs text-zinc-400">
-                  attempt {task.attempt}/{task.max_attempts}
-                  {task.runs.length > 0 && ` · ${task.runs.reduce((n, r) => n + r.prompt_tokens + r.completion_tokens, 0)} tokens`}
-                </span>
-                <span className="ml-auto">
-                  <StatusBadge status={task.status} />
-                </span>
-                {task.error?.message && <p className="w-full text-xs text-red-600">{task.error.message}</p>}
-              </li>
-            ))}
-          </ul>
+      <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatTile label="Ready for your review" value={counts.fixed ?? 0} icon={<Bug />} tone={counts.fixed ? "attention" : "neutral"} />
+        <StatTile label="Manual fix needed" value={(counts.manual_fix ?? 0) + (counts.fix_failed ?? 0)} icon={<Wrench />} />
+        <StatTile label="Pull requests opened" value={(counts.pr_opened ?? 0) + (counts.approved ?? 0)} icon={<GitPR />} tone="good" />
+        <StatTile label="Dismissed as not real" value={(counts.rejected ?? 0) + (counts.unvalidated ?? 0)} icon={<CheckCircle />} />
+      </div>
+
+      <Card className="mt-5">
+        <CardTitle>Findings</CardTitle>
+        <FindingTable findings={findings} emptyText={active ? "No findings yet. The agents are still working." : "No findings. Nice!"} />
+      </Card>
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-2">
+        <Card className="min-w-0">
+          <CardTitle>Agents</CardTitle>
+          <AgentsPanel tasks={tasks ?? []} scan={scan} />
+        </Card>
+        <Card className="min-w-0">
+          <CardTitle>Live activity</CardTitle>
+          <ActivityLog tasks={tasks ?? []} />
         </Card>
       </div>
     </>
@@ -167,7 +212,7 @@ function ScanPageContent() {
 export default function ScanPage() {
   // useParams() is runtime data: keep it inside a Suspense boundary (Next.js 16 cacheComponents).
   return (
-    <Suspense fallback={<p className="p-8 text-sm text-zinc-500">Loading…</p>}>
+    <Suspense fallback={<p className="p-8 text-sm text-muted">Loading…</p>}>
       <ScanPageContent />
     </Suspense>
   );

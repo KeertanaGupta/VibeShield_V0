@@ -9,10 +9,12 @@ project's test accounts (D-014) and injected with `as_user`.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any, Literal
 
 from django.conf import settings
@@ -80,6 +82,18 @@ def start_sandbox(ctx: ToolContext, args: StartSandboxArgs) -> dict:
         workspace = patched_dir(ctx.scan_id, patch.pk)
     if not workspace.is_dir():
         raise ToolError(f"workspace not prepared: {args.workspace}")
+    # Run the backend that contains the finding (monorepos with several backends, D-043).
+    from findings.models import Finding
+    from sandbox.targets import settings_for
+    from scans.models import Scan
+
+    finding = Finding.objects.filter(pk=ctx.finding_id).first() if ctx.finding_id else None
+    routes = (
+        (Scan.objects.filter(pk=ctx.scan_id).values_list("app_map", flat=True).first()) or {}
+    ).get("routes", [])
+    scan_settings = settings_for(
+        scan_settings, workspace, finding.file_path if finding else None, routes
+    )
     run = SandboxRun.objects.create(
         scan_id=ctx.scan_id,
         finding_id=ctx.finding_id,
@@ -93,7 +107,63 @@ def start_sandbox(ctx: ToolContext, args: StartSandboxArgs) -> dict:
         lifecycle.start(run, workspace, config=scan_settings)
     except lifecycle.SandboxError as exc:
         raise ToolError(f"sandbox failed to start: {str(exc)[:1500]}") from exc
+    accounts = scan_settings.get("test_accounts") or {}
+    if accounts.get("auto_users"):
+        register_auto_users(run, accounts, scan_settings)
     return _describe(run)
+
+
+def register_auto_users(run: SandboxRun, accounts: dict, scan_settings: dict) -> None:
+    """Create VibeShield's two throwaway test accounts through the app's own sign-up route
+    (D-046). Django apps already got them from the user model during setup. Accounts that
+    could not be created are dropped, so validation knows it has no users to log in as."""
+    from scans.apps import detect_apps
+
+    workspace = Path(run.workspace_ref)
+    apps = {a["path"]: a for a in detect_apps(workspace)}
+    app = apps.get(scan_settings.get("app_root") or ".", {})
+    created, attempts = [], []
+    if app.get("framework") == "django":
+        created = list(accounts["users"])
+    elif accounts.get("register_path"):
+        for user in accounts["users"]:
+            fields = {
+                "username": user["username"],
+                "email": user["email"],
+                "password": user["password"],
+                "name": user["username"],
+                "confirmPassword": user["password"],
+                "password2": user["password"],
+            }
+            for body, content_type in (
+                (json.dumps(fields).encode(), "application/json"),
+                (urllib.parse.urlencode(fields).encode(), "application/x-www-form-urlencoded"),
+            ):
+                try:
+                    response = _http(
+                        run.runtime["base_url"],
+                        "POST",
+                        accounts["register_path"],
+                        {"content-type": content_type, "accept": "application/json"},
+                        body,
+                    )
+                except ToolError:
+                    response = {"status": 0}
+                attempts.append({"user": user["username"], "status": response["status"]})
+                if 200 <= response["status"] < 400:
+                    created.append(user)
+                    break
+    stored = {**accounts, "users": created}
+    run.runtime = {
+        **run.runtime,
+        "test_accounts": stored,
+        "auto_users": {
+            "created": [u["username"] for u in created],
+            "attempts": attempts,
+            "register_path": accounts.get("register_path", ""),
+        },
+    }
+    run.save(update_fields=["runtime"])
 
 
 def with_patch_env(scan_settings: dict, diff: str) -> dict:
@@ -106,6 +176,13 @@ def with_patch_env(scan_settings: dict, diff: str) -> dict:
     added = "\n".join(line for line in diff.splitlines() if line.startswith("+"))
     names = set(re.findall(r"process\.env\.([A-Za-z_][A-Za-z0-9_]*)", added))
     names |= set(re.findall(r"process\.env\[['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]\]", added))
+    # Python (D-042): os.environ["X"], os.environ.get("X"), os.getenv("X")
+    names |= set(
+        re.findall(
+            r"os\.(?:environ\[|environ\.get\(|getenv\()\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]",
+            added,
+        )
+    )
     env = dict(scan_settings.get("env") or {})
     for name in sorted(names - set(env)):
         env[name] = f"vibeshield-test-{secrets.token_urlsafe(16)}"
@@ -194,39 +271,111 @@ def _dig(data: Any, dotted: str) -> Any:
     return data
 
 
+CSRF_COOKIES = ("csrftoken", "XSRF-TOKEN", "csrf_token", "_csrf")
+CSRF_INPUT = re.compile(
+    r"<input[^>]*name=[\"'](?P<name>csrfmiddlewaretoken|_csrf|csrf_token|authenticity_token)"
+    r"[\"'][^>]*>"
+)
+INPUT_VALUE = re.compile(r"value=[\"']([^\"']+)[\"']")
+
+
+def _cookie_jar(set_cookies: list[str]) -> dict[str, str]:
+    jar = {}
+    for raw in set_cookies:
+        pair = raw.split(";", 1)[0].strip()
+        if "=" in pair:
+            name, value = pair.split("=", 1)
+            jar[name.strip()] = value.strip()
+    return jar
+
+
+def _csrf_from(jar: dict[str, str], body: str) -> tuple[str | None, str]:
+    """(token, form field name) from a CSRF cookie or a hidden form input (Django, Rails,
+    Express csurf, Laravel)."""
+    field = "csrfmiddlewaretoken"
+    match = CSRF_INPUT.search(body or "")
+    if match:
+        field = match["name"]
+        value = INPUT_VALUE.search(match.group(0))
+        if value:
+            return value.group(1), field
+    for name in CSRF_COOKIES:
+        if name in jar:
+            return jar[name], field
+    return None, field
+
+
 def session_header(ctx: ToolContext, run: SandboxRun, username: str) -> tuple[str, str]:
-    """(header, value) that authenticates `username`: a bearer token or a session cookie."""
+    """(header, value) that authenticates `username`: a bearer token or a session cookie.
+
+    Cookie logins first GET the login page to pick up a CSRF token (Django, D-043), send it
+    with the login, and keep the post-login token for later unsafe requests."""
     sessions = run.runtime.get("sessions", {})
     if username in sessions:
         stored = sessions[username]
         return tuple(stored) if isinstance(stored, list) else ("authorization", stored)
-    accounts = _scan_settings(ctx)["test_accounts"]
+    accounts = run.runtime.get("test_accounts") or _scan_settings(ctx)["test_accounts"]
     user = next((u for u in accounts["users"] if u["username"] == username), None)
     if user is None:
         raise ToolDenied(f"{username!r} is not a configured test account")
+    if accounts.get("login_mode") == "auto":
+        header, csrf_token = _auto_login(run, accounts, user)
+        csrf = run.runtime.get("csrf", {})
+        if csrf_token:
+            csrf = {**csrf, username: csrf_token}
+        run.runtime = {
+            **run.runtime,
+            "sessions": {**sessions, username: list(header)},
+            "csrf": csrf,
+        }
+        run.save(update_fields=["runtime"])
+        return header
     fields = {
         accounts["username_field"]: user["username"],
         accounts["password_field"]: user["password"],
     }
+    base, login_path = run.runtime["base_url"], accounts["login_path"]
+    jar: dict[str, str] = {}
+    headers = {"accept": "application/json"}
+    if accounts["login_mode"] == "cookie":
+        try:
+            page = _http(base, "GET", login_path, {"accept": "text/html,application/json"}, None)
+        except ToolError:
+            page = {"set_cookies": [], "body": ""}
+        jar = _cookie_jar(page["set_cookies"])
+        token, field = _csrf_from(jar, page["body"])
+        if token:
+            headers.update(
+                {
+                    "x-csrftoken": token,
+                    "x-xsrf-token": token,
+                    "x-csrf-token": token,
+                    "referer": base + login_path,
+                }
+            )
+            if accounts["login_format"] == "form":
+                fields[field] = token
+        if jar:
+            headers["cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
     if accounts["login_format"] == "form":
         body = urllib.parse.urlencode(fields).encode()
-        content_type = "application/x-www-form-urlencoded"
+        headers["content-type"] = "application/x-www-form-urlencoded"
     else:
-        body, content_type = json.dumps(fields).encode(), "application/json"
-    response = _http(
-        run.runtime["base_url"],
-        "POST",
-        accounts["login_path"],
-        {"content-type": content_type, "accept": "application/json"},
-        body,
-    )
+        body = json.dumps(fields).encode()
+        headers["content-type"] = "application/json"
+    response = _http(base, "POST", login_path, headers, body)
     if response["status"] >= 400:
         raise ToolError(f"login as {username} failed with {response['status']}")
+    csrf = run.runtime.get("csrf", {})
     if accounts["login_mode"] == "cookie":
-        pairs = [c.split(";", 1)[0].strip() for c in response["set_cookies"]]
-        if not pairs:
+        new = _cookie_jar(response["set_cookies"])
+        if not new:
             raise ToolError("login response did not set a session cookie")
-        header = ("cookie", "; ".join(pairs))
+        jar.update(new)
+        header = ("cookie", "; ".join(f"{k}={v}" for k, v in jar.items()))
+        token, _ = _csrf_from(jar, "")
+        if token:
+            csrf = {**csrf, username: token}
     else:
         try:
             token = _dig(json.loads(response["body"]), accounts["token_field"])
@@ -235,9 +384,92 @@ def session_header(ctx: ToolContext, run: SandboxRun, username: str) -> tuple[st
         if not token:
             raise ToolError(f"login response has no {accounts['token_field']!r} field")
         header = ("authorization", f"{accounts['scheme']} {token}")
-    run.runtime = {**run.runtime, "sessions": {**sessions, username: list(header)}}
+    run.runtime = {**run.runtime, "sessions": {**sessions, username: list(header)}, "csrf": csrf}
     run.save(update_fields=["runtime"])
     return header
+
+
+TOKEN_KEYS = (
+    "token",
+    "access_token",
+    "accessToken",
+    "jwt",
+    "id_token",
+    "idToken",
+    "authToken",
+    "auth_token",
+    "data.token",
+    "data.access_token",
+    "data.accessToken",
+    "user.token",
+)
+
+
+def _find_token(body: str) -> str | None:
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    for key in TOKEN_KEYS:
+        value = _dig(data, key)
+        if isinstance(value, str) and len(value) >= 6:
+            return value
+    return None
+
+
+def _auto_login(run: SandboxRun, accounts: dict, user: dict) -> tuple[tuple[str, str], str | None]:
+    """Log in without being told how (D-046): send the user's username *and* email with the
+    password as JSON, then as a form (with any CSRF token from the login page); accept a
+    bearer token from the JSON response or a new session cookie. Returns (header, csrf)."""
+    base, login_path = run.runtime["base_url"], accounts["login_path"]
+    identities = [{"username": user["username"], "email": user.get("email", user["username"])}]
+    if user.get("email"):
+        identities.append({"username": user["email"]})  # e-mail based user models
+    for identity in identities:
+        for form in (False, True):
+            try:
+                page = _http(
+                    base, "GET", login_path, {"accept": "text/html,application/json"}, None
+                )
+            except ToolError:
+                page = {"set_cookies": [], "body": ""}
+            jar = _cookie_jar(page.get("set_cookies") or [])
+            csrf, field = _csrf_from(jar, page.get("body") or "")
+            fields = {**identity, "password": user["password"]}
+            headers = {"accept": "application/json"}
+            if csrf:
+                headers.update(
+                    {
+                        "x-csrftoken": csrf,
+                        "x-xsrf-token": csrf,
+                        "x-csrf-token": csrf,
+                        "referer": base + login_path,
+                    }
+                )
+                fields[field] = csrf
+            if jar:
+                headers["cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
+            if form:
+                body = urllib.parse.urlencode(fields).encode()
+                headers["content-type"] = "application/x-www-form-urlencoded"
+            else:
+                body = json.dumps(fields).encode()
+                headers["content-type"] = "application/json"
+            try:
+                response = _http(base, "POST", login_path, headers, body)
+            except ToolError:
+                continue
+            if response["status"] >= 400:
+                continue
+            token = _find_token(response.get("body"))
+            if token:
+                return ("authorization", f"Bearer {token}"), None
+            new = _cookie_jar(response.get("set_cookies") or [])
+            if any(name not in CSRF_COOKIES for name in new):
+                jar.update(new)
+                rotated, _ = _csrf_from(jar, "")
+                return ("cookie", "; ".join(f"{k}={v}" for k, v in jar.items())), rotated
+    raise ToolError(f"could not log in as {user['username']} at {login_path}")
 
 
 @tool("send_http_request", HttpArgs, timeout_seconds=60)
@@ -254,9 +486,17 @@ def send_http_request(ctx: ToolContext, args: HttpArgs) -> dict:
         name, value = session_header(ctx, run, args.as_user)
         if name not in args.headers:
             headers[name] = value
+        token = run.runtime.get("csrf", {}).get(args.as_user)
+        if token and args.method not in {"GET", "HEAD", "OPTIONS"}:
+            for header in ("x-csrftoken", "x-xsrf-token", "x-csrf-token"):
+                headers.setdefault(header, token)
+            headers.setdefault("referer", run.runtime["base_url"] + "/")
     response = _http(run.runtime["base_url"], args.method, args.path, headers, data)
     response.pop("set_cookies", None)
     shown = dict(headers)
+    for name in ("x-csrftoken", "x-xsrf-token", "x-csrf-token"):
+        if name in shown and name not in args.headers:
+            shown[name] = "<csrf token>"
     for name in ("authorization", "cookie"):
         if args.as_user and name in shown and name not in args.headers:
             shown[name] = f"<session of {args.as_user}>"

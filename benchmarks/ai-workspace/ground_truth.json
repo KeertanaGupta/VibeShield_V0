@@ -1,0 +1,65 @@
+{
+  "app": "ai-workspace",
+  "intentionally_vulnerable": true,
+  "monorepo": true,
+  "language": "python",
+  "test_users": [
+    {"username": "alice", "password": "alice-test-pass"},
+    {"username": "bob", "password": "bob-test-pass"}
+  ],
+  "login": {"path": "/token", "format": "form", "token_field": "access_token", "scheme": "Bearer"},
+  "sandbox": {
+    "app_port": 8000,
+    "health_path": "/",
+    "services": ["ollama"],
+    "app_overrides": {
+      "web": {
+        "test_accounts": {
+          "login_path": "/accounts/login/",
+          "login_mode": "cookie",
+          "login_format": "form",
+          "users": [
+            {"username": "alice", "password": "alice-test-pass", "role": "user"},
+            {"username": "bob", "password": "bob-test-pass", "role": "user"}
+          ]
+        }
+      }
+    }
+  },
+  "vulnerabilities": [
+    {
+      "id": "VULN-1",
+      "category": "broken_access_control",
+      "owasp": "A01:2021",
+      "cwe": "CWE-639",
+      "app": "web",
+      "file": "web/orders/views.py",
+      "route": "GET /api/orders/:pk/",
+      "runtime": true,
+      "check": {"login_as": "alice", "method": "GET", "path": "/api/orders/2/",
+                "vulnerable_if": {"status": [200], "body_contains": "Bob Street"}}
+    },
+    {
+      "id": "VULN-2",
+      "category": "injection",
+      "owasp": "A03:2021",
+      "cwe": "CWE-89",
+      "app": "ai",
+      "file": "ai/main.py",
+      "route": "GET /api/prompts/search",
+      "runtime": true,
+      "check": {"login_as": "alice", "method": "GET",
+                "path": "/api/prompts/search?q=%25%27%20OR%201%3D1%20--",
+                "vulnerable_if": {"status": [200], "body_contains": "pricing"}}
+    },
+    {
+      "id": "VULN-3",
+      "category": "exposed_secret",
+      "owasp": "A07:2021",
+      "cwe": "CWE-798",
+      "app": "web",
+      "file": "web/config/settings.py",
+      "runtime": false
+    }
+  ]
+}

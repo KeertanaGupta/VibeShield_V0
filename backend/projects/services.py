@@ -93,6 +93,8 @@ def _apply_benchmark_test_accounts(project: Project, benchmark: str) -> None:
         "env",
         "app_port",
         "health_path",
+        "app_root",
+        "app_overrides",
     ):
         if key in truth.get("sandbox", {}):
             current[key] = truth["sandbox"][key]
@@ -114,14 +116,23 @@ def _apply_benchmark_test_accounts(project: Project, benchmark: str) -> None:
 
 
 @transaction.atomic
-def connect_local_benchmark(project: Project, user, benchmark: str) -> Repository:
-    """Benchmark apps live in this repository, which the user owns (D-031)."""
+def connect_local_benchmark(
+    project: Project, user, benchmark: str, *, zero_config: bool = False
+) -> Repository:
+    """Benchmark apps live in this repository, which the user owns (D-031).
+
+    `zero_config` (D-046) ignores the benchmark's documented settings and test users, the way
+    a real repository is scanned: everything is detected and test accounts are created."""
     if project.owner_id != user.pk:
         raise PermissionDenied("Only the project owner can connect a repository.")
     names = {b["name"] for b in list_benchmarks()}
     if benchmark not in names:
         raise ValidationError({"benchmark": f"Unknown benchmark app: {benchmark!r}"})
-    _apply_benchmark_test_accounts(project, benchmark)
+    if zero_config:
+        project.scan_settings = clean_scan_settings({})
+        project.save(update_fields=["scan_settings", "updated_at"])
+    else:
+        _apply_benchmark_test_accounts(project, benchmark)
     repo, _ = Repository.objects.update_or_create(
         project=project,
         defaults={

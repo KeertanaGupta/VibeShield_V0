@@ -99,14 +99,110 @@ def prepare_candidates(task) -> list[dict]:
         raise NonRetryableError("no static scan result to analyze", "missing_input")
     seen, candidates = set(), []
     for finding in static.result.get("output", {}).get("findings", []):
-        if finding["fingerprint"] in seen:
+        # Two scanners reporting the same flaw on the same line (e.g. Semgrep and gitleaks on
+        # one hard-coded secret) are one finding; the first scanner's report is kept.
+        same_spot = (finding.get("category"), finding.get("file"), finding.get("start_line"))
+        if finding["fingerprint"] in seen or (same_spot[2] and same_spot in seen):
             continue
         seen.add(finding["fingerprint"])
+        if same_spot[2] and finding.get("category") != "vulnerable_dependency":
+            seen.add(same_spot)
         candidates.append(dict(finding))
     attach_routes(candidates, (task.scan.app_map or {}).get("routes", []))
+    from scans.workspace import repo_dir
+
+    candidates = merge_unauthenticated(candidates, task.scan.app_map or {}, repo_dir(task.scan_id))
     for index, candidate in enumerate(candidates):
         candidate["index"] = index
     return candidates
+
+
+AUTH_PACKAGES = {
+    "jsonwebtoken",
+    "jose",
+    "passport",
+    "express-session",
+    "cookie-session",
+    "next-auth",
+    "@auth/core",
+    "@clerk/express",
+    "@clerk/nextjs",
+    "firebase-admin",
+    "lucia",
+    "better-auth",
+    "@supabase/supabase-js",
+    "express-jwt",
+    "express-openid-connect",
+    "iron-session",
+}
+OWNERSHIP_RULES = ("idor", "ownership", "owner-filter")
+
+
+def _app_has_auth(app: dict, routes: list[dict], workspace) -> bool:
+    import json
+    import re
+
+    prefix = "" if app["path"] in ("", ".") else app["path"].rstrip("/") + "/"
+    own = [r for r in routes if (r.get("file") or "").startswith(prefix)]
+    if any(r.get("auth_guarded") for r in own):
+        return True
+    if any(
+        re.search(r"(?i)/(log-?in|sign-?in|token|auth|session)", r.get("path", "")) for r in own
+    ):
+        return True
+    if app.get("runtime") == "python":
+        return True  # Django/FastAPI/Flask auth is checked by the framework rules instead
+    try:
+        pkg = json.loads((workspace / app["path"] / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True  # cannot tell: do not claim "no authentication"
+    deps = set(pkg.get("dependencies") or {}) | set(pkg.get("devDependencies") or {})
+    return bool(deps & AUTH_PACKAGES)
+
+
+def merge_unauthenticated(candidates: list[dict], app_map: dict, workspace) -> list[dict]:
+    """D-047: an app with no login at all has no "owner" to check, so several "missing
+    ownership check" hits are really one problem — missing authentication (CWE-306) — and
+    are reported once, with every affected route, instead of as unfixable IDORs."""
+    from scans.apps import app_for_file
+
+    apps = (app_map.get("framework") or {}).get("apps") or []
+    routes = app_map.get("routes") or []
+    merged: dict[str, dict] = {}
+    result = []
+    for candidate in candidates:
+        is_ownership = candidate.get("category") == "broken_access_control" and any(
+            word in (candidate.get("rule_id") or "") for word in OWNERSHIP_RULES
+        )
+        app = app_for_file(apps, candidate.get("file") or "") if is_ownership else None
+        if (
+            not app
+            or app.get("role") not in {"backend", "fullstack"}
+            or _app_has_auth(app, routes, workspace)
+        ):
+            result.append(candidate)
+            continue
+        key = app["path"]
+        endpoint = f"{candidate.get('http_method') or ''} {candidate.get('route') or ''}".strip()
+        if key not in merged:
+            merged[key] = {
+                **candidate,
+                "cwe": "CWE-306",
+                "owasp": "A07:2021",
+                "severity": "high",
+                "title": "no login: anyone can read, change or delete these records",
+                "endpoints": [],
+            }
+            result.append(merged[key])
+        if endpoint and endpoint not in merged[key]["endpoints"]:
+            merged[key]["endpoints"].append(endpoint)
+        merged[key]["message"] = (
+            "The app has no authentication at all (no login route, no auth middleware, no "
+            "auth library), so anyone who can reach it can use these endpoints: "
+            + ", ".join(merged[key]["endpoints"])
+            + "."
+        )
+    return result
 
 
 def default_assessments(candidates: list[dict]) -> list[dict]:

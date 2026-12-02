@@ -67,33 +67,72 @@ def _runtime(run, app_path: str) -> str:
     return (app or {}).get("runtime", "node")
 
 
+def _python_test_command(root: Path) -> list[str] | None:
+    """pytest when the app has pytest tests or pytest-django config; Django's own runner
+    (`manage.py test`) for Django apps with unittest-style tests (D-043)."""
+    pytest_tests = (
+        any(root.glob("test_*.py"))
+        or any(root.glob("*_test.py"))
+        or any(p for p in root.glob("**/test_*.py") if ".venv" not in p.parts)
+    )
+    manifest = ""
+    for name in ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "conftest.py"):
+        if (root / name).is_file():
+            manifest += (root / name).read_text(encoding="utf-8", errors="replace")
+    pytest_django = "DJANGO_SETTINGS_MODULE" in manifest or "pytest_django" in manifest
+    if (root / "manage.py").is_file() and not pytest_django:
+        django_tests = any(p for p in root.glob("**/tests.py") if ".venv" not in p.parts) or any(
+            p for p in root.glob("**/tests/__init__.py") if ".venv" not in p.parts
+        )
+        if django_tests or pytest_tests:
+            return ["python", "manage.py", "test", "--noinput", "-v", "1"]
+        return None
+    if pytest_tests or pytest_django:
+        return ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    return None
+
+
+def _python_counts(output: str) -> dict:
+    counts = {}
+    passed_m = re.search(r"(\d+) passed", output)
+    failed_m = re.search(r"(\d+) (?:failed|error)", output)
+    if passed_m or failed_m:
+        counts = {
+            "pass": int(passed_m.group(1)) if passed_m else 0,
+            "fail": int(failed_m.group(1)) if failed_m else 0,
+        }
+    else:  # unittest / manage.py test: "Ran 12 tests" + "OK" / "FAILED (failures=2, errors=1)"
+        ran = re.search(r"Ran (\d+) tests?", output)
+        if ran:
+            failures = sum(int(n) for n in re.findall(r"(?:failures|errors)=(\d+)", output))
+            counts = {"pass": int(ran.group(1)) - failures, "fail": failures}
+    if counts:
+        counts["tests"] = counts["pass"] + counts["fail"]
+    return counts
+
+
 def _run_python_tests(run, app_path: str, script: str | None, label: str) -> dict:
-    """Python apps (D-041): pytest for unit tests; no separate integration suite."""
+    """Python apps (D-041, D-043): pytest or Django's test runner for unit tests; no separate
+    integration suite."""
     from sandbox.lifecycle import SandboxError, run_command
 
     root = Path(run.workspace_ref) / app_path
-    has_tests = any(root.glob("test_*.py")) or any(root.glob("tests/test_*.py")) or any(
-        root.glob("tests/**/test_*.py")
-    )
-    if script != "test" or not has_tests:
-        return {"skipped": True, "app": app_path, "reason": "no pytest tests for this app"}
+    command = _python_test_command(root) if script == "test" else None
+    if command is None:
+        return {"skipped": True, "app": app_path, "reason": "no Python tests for this app"}
     try:
-        result = run_command(run, ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"],
-                             timeout=300, label=f"{label}-py", app_path=app_path)
+        result = run_command(run, command, timeout=600, label=f"{label}-py", app_path=app_path)
     except SandboxError as exc:
         raise ToolError(str(exc)) from exc
-    counts = {}
-    passed_m = re.search(r"(\d+) passed", result["output"])
-    failed_m = re.search(r"(\d+) failed", result["output"])
-    if passed_m or failed_m:
-        counts = {"pass": int(passed_m.group(1)) if passed_m else 0,
-                  "fail": int(failed_m.group(1)) if failed_m else 0}
-        counts["tests"] = counts["pass"] + counts["fail"]
     return {
-        "skipped": False, "app": app_path, "command": "python -m pytest -q",
+        "skipped": False,
+        "app": app_path,
+        "command": " ".join(command),
         "passed": result["exit_code"] == 0 and not result["timed_out"],
-        "exit_code": result["exit_code"], "timed_out": result["timed_out"],
-        "summary": counts, "output": result["output"][-8000:],
+        "exit_code": result["exit_code"],
+        "timed_out": result["timed_out"],
+        "summary": _python_counts(result["output"]),
+        "output": result["output"][-8000:],
         "duration_ms": result["duration_ms"],
     }
 

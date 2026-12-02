@@ -152,3 +152,5 @@ export type FindingDetail = Finding & {
   } | null;
   review_pending: boolean;
 };
+
+export type FindingSummary = Finding & { project: number; project_name: string };

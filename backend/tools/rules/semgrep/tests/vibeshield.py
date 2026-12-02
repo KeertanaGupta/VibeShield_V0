@@ -51,3 +51,37 @@ def ping(host):
 def decode(token):
     # ruleid: vibeshield.python.jwt-without-verification
     return jwt.decode(token, options={"verify_signature": False})
+
+
+# ruleid: vibeshield.python.hardcoded-secret
+app.config["SECRET_KEY"] = "c3VwZXItc2VjcmV0LWtleS1mb3ItdGFza3M"
+# ruleid: vibeshield.python.hardcoded-secret
+SECRET_KEY = "django-insecure-8f2k1m9x0q7w3e5r"
+# ruleid: vibeshield.python.hardcoded-secret
+DATABASES = {"default": {"PASSWORD": "pr0d-db-pa55word"}}
+# ok: vibeshield.python.hardcoded-secret
+SECRET_KEY = os.environ["SECRET_KEY"]
+# ok: vibeshield.python.hardcoded-secret
+API_KEY = "your-api-key-here"
+# ok: vibeshield.python.hardcoded-secret
+TOKEN_TYPE = "Bearer-token-type"
+
+
+def order_detail(request, pk):
+    # ruleid: vibeshield.python.django-idor-missing-owner-filter
+    order = get_object_or_404(Order, pk=pk)
+    return JsonResponse({"id": order.pk})
+
+
+# ok: vibeshield.python.django-idor-missing-owner-filter
+def own_order(request, pk):
+    order = get_object_or_404(Order, pk=pk, owner=request.user)
+    return JsonResponse({"id": order.pk})
+
+
+# ok: vibeshield.python.django-idor-missing-owner-filter
+def checked_order(request, pk):
+    order = Order.objects.get(pk=pk)
+    if order.owner != request.user:
+        raise Http404
+    return JsonResponse({"id": order.pk})

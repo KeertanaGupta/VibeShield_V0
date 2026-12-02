@@ -382,3 +382,26 @@ def test_watchdog_resends_lost_queued_tasks(queue, pipeline, scan):
     AgentTask.objects.filter(pk=task.pk).update(updated_at=timezone.now() - timedelta(minutes=10))
     assert orchestrator.recover_stale_tasks() == 1
     assert queue.pending == [task.pk]
+
+
+def test_untestable_but_supported_finding_is_fixed_from_static_evidence(queue, pipeline, scan):
+    """D-046: no live check possible (e.g. no sign-up route) -> fix on strong code evidence."""
+    pipeline["outcome"] = "not_validatable"
+    orchestrator.start_scan(scan)
+    queue.run()
+    finding = scan.findings.get()
+    assert finding.status == "fixed"
+    assert StateTransition.objects.filter(
+        object_type="finding",
+        object_id=finding.pk,
+        to_state="confirmed",
+        reason__startswith="confirmed from static evidence",
+    ).exists()
+
+
+def test_untestable_and_inconclusive_finding_stays_unvalidated(queue, pipeline, scan):
+    pipeline["outcome"] = "not_validatable"
+    pipeline["verdict"] = "inconclusive"
+    orchestrator.start_scan(scan)
+    queue.run()
+    assert scan.findings.get().status == "unvalidated"

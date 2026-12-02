@@ -23,6 +23,7 @@ from agents.schemas import AgentResult, EvidenceItem
 from findings.models import Evidence
 from projects.scan_settings import normalize
 from sandbox import playbooks
+from sandbox.models import SandboxRun
 from tools.executor import execute_tool
 from tools.models import ToolExecution
 from vibeshield.llm.mock import register_default_script, respond
@@ -119,6 +120,8 @@ def run_playbook(task, finding, users: list[dict]) -> playbooks.Outcome:
     route = normalize_route(route) if route else None
     if route is None:
         return playbooks.Outcome("not_validatable", "no HTTP route is associated with the finding")
+    if finding.cwe_id == "CWE-306":  # no login at all: no test accounts needed (D-047)
+        return playbooks.unauthenticated(driver, route)
     if not users:
         return playbooks.Outcome("not_validatable", "no test accounts configured (D-014)")
     if finding.category == "broken_access_control":
@@ -181,6 +184,9 @@ def validate_finding(task) -> AgentResult:
             evidence=[EvidenceItem(kind="sandbox_log", supports="neutral", summary=reason[:2000])],
             output={"outcome": "not_validatable", "reason": reason[:3000]},
         )
+    run = SandboxRun.objects.filter(pk=(started.output or {}).get("sandbox_run_id")).first()
+    if run and (run.runtime or {}).get("test_accounts"):
+        users = run.runtime["test_accounts"].get("users", users)  # the app that runs (D-043)
     try:
         playbook = run_playbook(task, finding, users).as_dict()
         context = {

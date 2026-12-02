@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 def _read(workspace: Path, rel: str) -> str | None:
@@ -230,18 +230,64 @@ def fix_dependency(finding, workspace: Path) -> dict | None:
     evidence = finding.evidence.filter(kind="scanner_output").first()
     extra = (evidence.content if evidence else {}).get("extra") or {}
     package, target = extra.get("package"), extra.get("recommended_version")
-    text = _read(workspace, "package.json")
-    if not (package and target and text):
+    if not (package and target):
+        return None
+    rel = finding.file_path or "package.json"
+    if rel.endswith((".txt", ".in")):
+        from agents.definitions.python_fixes import fix_requirements
+
+        return fix_requirements(finding, workspace, package, target)
+    if PurePosixPath(rel).name != "package.json":  # e.g. backend/package-lock.json
+        rel = str(PurePosixPath(rel).parent / "package.json")
+    text = _read(workspace, rel)
+    if text is None and rel != "package.json":
+        rel, text = "package.json", _read(workspace, "package.json")
+    if text is None:
         return None
     match = re.search(rf'"{re.escape(package)}"\s*:\s*"[~^]?[\d.]+[^"]*"', text)
     if match is None:
-        return None
+        return fix_transitive_dependency(workspace, rel, text, package, target, extra)
     return {
-        "edits": [
-            {"path": "package.json", "find": match.group(0), "replace": f'"{package}": "^{target}"'}
-        ],
+        "edits": [{"path": rel, "find": match.group(0), "replace": f'"{package}": "^{target}"'}],
         "rationale": f"Upgrade {package} to {target} or later, which fixes "
         f"{len(extra.get('advisories', []))} known advisories.",
+    }
+
+
+def fix_transitive_dependency(
+    workspace: Path, rel: str, text: str, package: str, target: str, extra: dict
+) -> dict | None:
+    """The vulnerable package is installed indirectly (a dependency of a dependency, e.g.
+    body-parser under express): force a fixed version with the package manager's own
+    override mechanism (D-047): npm `overrides`, Yarn `resolutions`, pnpm `pnpm.overrides`.
+    Verification reinstalls and runs the app and its tests, so an incompatible override is
+    caught before review."""
+    import json
+
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    folder = workspace / PurePosixPath(rel).parent
+    if (folder / "pnpm-lock.yaml").is_file():
+        section, manager = data.setdefault("pnpm", {}).setdefault("overrides", {}), "pnpm"
+    elif (folder / "yarn.lock").is_file():
+        section, manager = data.setdefault("resolutions", {}), "Yarn"
+    else:
+        section, manager = data.setdefault("overrides", {}), "npm"
+    if not isinstance(section, dict) or isinstance(section.get(package), dict):
+        return None  # a nested override already exists: leave it to a human
+    section[package] = f"^{target}"
+    indent = re.search(r"^([ \t]+)\"", text, re.M)
+    new = json.dumps(data, indent=indent.group(1) if indent else 2, ensure_ascii=False)
+    new += "\n" if text.endswith("\n") else ""
+    return {
+        "edits": [{"path": rel, "find": text, "replace": new}],
+        "rationale": f"{package} is installed indirectly (by another package). Force version "
+        f"^{target} with a {manager} override, which fixes "
+        f"{len(extra.get('advisories', [])) or 'the'} known advisories.",
     }
 
 
@@ -271,6 +317,16 @@ def fix_react_html(finding, workspace: Path) -> dict | None:
 
 
 def suggest(finding, workspace: Path) -> dict | None:
+    if (finding.file_path or "").endswith(".py"):
+        from agents.definitions import python_fixes as py
+
+        if finding.category == "broken_access_control":
+            return py.fix_python_object_level(finding, workspace)
+        if finding.category == "injection":
+            return py.fix_python_sql(finding, workspace)
+        if finding.category == "exposed_secret":
+            return py.fix_python_secret(finding, workspace)
+        return None
     if finding.category == "broken_access_control":
         if ":" in (finding.route or ""):
             return fix_object_level(finding, workspace)
