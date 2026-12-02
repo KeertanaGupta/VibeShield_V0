@@ -45,8 +45,13 @@ TASK_AGENT: dict[str, str | None] = {
 }
 
 TASK_TIMEOUTS: dict[str, int] = {
-    TT.PREPARE_REPOSITORY: 600,
-    TT.VALIDATE_FINDING: 900,
+    TT.PREPARE_REPOSITORY: 900,  # includes embedding the code index
+    # model-driven steps: a local 8B model on a laptop GPU needs minutes per turn
+    TT.MAP_APPLICATION: 1800,
+    TT.ANALYZE_FINDINGS: 1800,
+    TT.INVESTIGATE_FINDING: 1800,
+    TT.VALIDATE_FINDING: 1800,
+    TT.GENERATE_PATCH: 1800,
     TT.RUN_TESTS: 1200,
 }
 
@@ -472,4 +477,23 @@ def recover_stale_tasks() -> int:
             retry=True,
         )
         recovered += 1
+    # Queued tasks whose message was lost (e.g. a delayed retry dropped by a worker restart):
+    # send them again. execute_task is idempotent, so a duplicate delivery is harmless.
+    stale_queue = now - timedelta(seconds=settings.TASK_WATCHDOG_REQUEUE_SECONDS)
+    for task in AgentTask.objects.filter(
+        status=TaskStatus.QUEUED, updated_at__lt=stale_queue, scan__status=ScanStatus.RUNNING
+    ):
+        AgentTask.objects.filter(pk=task.pk).update(updated_at=now)
+        _enqueue(task)
+        recovered += 1
+    # Agent runs left "running" by a dead worker.
+    from agents.models import AgentRun, RunStatus
+
+    AgentRun.objects.filter(status=RunStatus.RUNNING).exclude(
+        task__status=TaskStatus.RUNNING
+    ).update(
+        status=RunStatus.FAILED,
+        finished_at=now,
+        error={"code": "worker_lost", "message": "worker stopped during this run"},
+    )
     return recovered

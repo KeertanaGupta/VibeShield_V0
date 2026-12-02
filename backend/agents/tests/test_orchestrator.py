@@ -371,3 +371,14 @@ def test_watchdog_leaves_healthy_tasks_alone(queue, pipeline, scan):
     orchestrator.start_scan(scan)
     transition(scan.tasks.get(), "running", attempt=1)
     assert orchestrator.recover_stale_tasks() == 0
+
+
+def test_watchdog_resends_lost_queued_tasks(queue, pipeline, scan):
+    from datetime import timedelta
+
+    orchestrator.start_scan(scan)
+    task = scan.tasks.get()
+    queue.pending.clear()  # the message was lost
+    AgentTask.objects.filter(pk=task.pk).update(updated_at=timezone.now() - timedelta(minutes=10))
+    assert orchestrator.recover_stale_tasks() == 1
+    assert queue.pending == [task.pk]

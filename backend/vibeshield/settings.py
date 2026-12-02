@@ -133,6 +133,7 @@ CELERY_ACCEPT_CONTENT = ["json"]
 # --- Orchestrator (Feature 11, D-018) ---
 ORCHESTRATOR_MAX_ATTEMPTS = 3
 TASK_WATCHDOG_GRACE_SECONDS = 120  # running past timeout + grace => the worker died
+TASK_WATCHDOG_REQUEUE_SECONDS = 300  # queued this long without starting => re-send
 REMEDIATION_MAX_ATTEMPTS = 2
 
 # --- GitHub (D-005) and benchmark apps (D-031) ---
