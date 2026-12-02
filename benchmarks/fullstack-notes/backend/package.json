@@ -1,0 +1,9 @@
+{
+  "name": "fullstack-notes-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "INTENTIONALLY VULNERABLE benchmark app for VibeShield. Local testing only. Never deploy.",
+  "main": "src/server.js",
+  "scripts": { "start": "node src/server.js", "test": "node --test" },
+  "dependencies": { "express": "5.3.0" }
+}

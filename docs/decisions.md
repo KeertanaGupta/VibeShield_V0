@@ -311,3 +311,21 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
 - **Benchmarks:** may declare a `sandbox` section in `ground_truth.json`, which is applied when connected.
 - **Dashboard:** a "Sandbox settings" form on the project page.
 - **Still not supported:** running an arbitrary `docker-compose.yml` (D-024), non-Node apps, and CSRF-protected form logins.
+
+## D-039 — Monorepos: frontend + backend in one repository
+- **Date:** 2026-12-02 · **Status:** Accepted (Keertana asked for this, extending the MVP scope)
+- **Decision:**
+  - **App detection:** `scans/apps.py` finds every app in a repository (each `package.json` up to 3 levels deep, skipping `node_modules`). It classifies each one as `backend` (express, fastify, koa, nest, hono, …), `frontend` (react, vue, angular, svelte, vite), `fullstack` (next, nuxt, sveltekit, remix, astro) or `workspace` (an npm workspaces root).
+  - **Primary app:** the sandbox runs one app, normally the backend, because that's where exploitable APIs are. The project setting `app_root` can override this. Dependencies for **every** app are installed (npm workspaces once at the root). Build, setup, start and test commands run inside the app's own folder.
+  - **Scanning:** every app is scanned, since Semgrep, gitleaks and osv-scanner run over the whole repository. New frontend rules cover `dangerouslySetInnerHTML` XSS (CWE-79), tokens in `localStorage` (CWE-922) and secrets in `NEXT_PUBLIC_`/`VITE_` variables (CWE-200).
+  - **Frontend findings** are confirmed from static evidence; there's no runtime exploit. They're verified by a Semgrep re-scan of the patched code.
+  - **Testing:** after a fix, `RUN_TESTS` runs the tests of the primary app **and of every app the patch touches**. For frontend apps without integration tests, a production build is the integration check.
+- **Reason:** AI-generated projects often ship a frontend and a backend in one repository.
+
+## D-040 — Ollama as the agents' model; robustness for local models
+- **Date:** 2026-12-02 · **Status:** Accepted (Keertana's choice)
+- **Decision:**
+  - **Model:** all six agents use Ollama `qwen3:8b`, and embeddings use `nomic-embed-text` (`.env`: `LLM_PROVIDER=ollama`, `EMBEDDING_PROVIDER=ollama`). Tests still use the mock provider.
+  - **Ollama settings:** `num_ctx = 8192`, so the 8B model plus its context fits an 8 GB GPU (12k spilled 15% onto the CPU). `num_predict` is capped at 2048, and qwen3 thinking mode is off for speed.
+  - **Fallbacks:** if the local model fails to produce a valid result, the Investigation and Remediation agents fall back to the deterministic logic. The Mapper, Analyzer and Validation agents already did. The fallback is recorded in the result, so evaluations can tell LLM results from fallback results.
+  - **Watchdog:** the core worker checks every minute for tasks still `running` past their timeout plus 120 s (the worker died, was restarted or was hard-killed). It retries them within `max_attempts` or fails them, so nothing hangs forever.

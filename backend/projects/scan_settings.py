@@ -63,6 +63,8 @@ class ScanSettings(BaseModel):
         default_factory=lambda: list(CATEGORIES)
     )
     start_mode: Literal["npm", "compose"] = "npm"
+    # Monorepos (D-039): folder of the app the sandbox runs; "" = detect (the backend).
+    app_root: str = Field(default="", max_length=200)
     build_command: str = Field(default="", max_length=200)
     start_command: str = Field(default="npm start", max_length=200)
     setup_commands: list[str] = Field(default_factory=list, max_length=5)
@@ -78,6 +80,14 @@ class ScanSettings(BaseModel):
     @classmethod
     def no_shell_metacharacters(cls, value: str, info) -> str:
         return _no_shell(value, info.field_name)
+
+    @field_validator("app_root")
+    @classmethod
+    def safe_app_root(cls, value: str) -> str:
+        value = value.strip().strip("/")
+        if value and (not re.fullmatch(r"[A-Za-z0-9_./-]+", value) or ".." in value.split("/")):
+            raise ValueError("app_root must be a relative folder inside the repository")
+        return value
 
     @field_validator("setup_commands")
     @classmethod

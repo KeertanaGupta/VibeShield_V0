@@ -371,3 +371,18 @@ def test_patched_sandbox_gets_test_values_for_new_env_vars():
     cfg = with_patch_env({"env": {"API_KEY": "owner-value"}}, diff)
     assert cfg["env"]["API_KEY"] == "owner-value"
     assert cfg["env"]["SESSION_SECRET"].startswith("vibeshield-test-")
+
+
+def test_heuristic_react_xss_fix(scan, finding):
+    root = bench_copy(scan, "fullstack-notes")
+    text = (root / "frontend" / "src" / "App.jsx").read_text()
+    line = next(n for n, row in enumerate(text.splitlines(), 1) if "dangerouslySetInnerHTML" in row)
+    finding.category, finding.file_path, finding.start_line = (
+        "injection",
+        "frontend/src/App.jsx",
+        line,
+    )
+    apply(root, heuristic_fixes.suggest(finding, root))
+    fixed = (root / "frontend" / "src" / "App.jsx").read_text()
+    assert '<div className="note-body">{selected.body}</div>' in fixed
+    assert "dangerouslySetInnerHTML" not in fixed

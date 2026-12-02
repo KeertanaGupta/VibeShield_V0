@@ -349,3 +349,25 @@ def test_scan_start_is_audited(queue, scan):
     row = StateTransition.objects.get(object_type="scan")
     assert (row.from_state, row.to_state) == ("queued", "running")
     assert row.created_at <= timezone.now()
+
+
+def test_watchdog_retries_tasks_whose_worker_died(queue, pipeline, scan):
+    from datetime import timedelta
+
+    orchestrator.start_scan(scan)
+    task = scan.tasks.get()
+    queue.pending.clear()
+    transition(task, "running", attempt=1)
+    AgentTask.objects.filter(pk=task.pk).update(
+        started_at=timezone.now() - timedelta(seconds=task.timeout_seconds + 500)
+    )
+    assert orchestrator.recover_stale_tasks() == 1
+    task.refresh_from_db()
+    assert task.status == "queued" and task.error["code"] == "worker_lost"
+    assert queue.pending == [task.pk]
+
+
+def test_watchdog_leaves_healthy_tasks_alone(queue, pipeline, scan):
+    orchestrator.start_scan(scan)
+    transition(scan.tasks.get(), "running", attempt=1)
+    assert orchestrator.recover_stale_tasks() == 0

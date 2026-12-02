@@ -132,6 +132,7 @@ CELERY_ACCEPT_CONTENT = ["json"]
 
 # --- Orchestrator (Feature 11, D-018) ---
 ORCHESTRATOR_MAX_ATTEMPTS = 3
+TASK_WATCHDOG_GRACE_SECONDS = 120  # running past timeout + grace => the worker died
 REMEDIATION_MAX_ATTEMPTS = 2
 
 # --- GitHub (D-005) and benchmark apps (D-031) ---
@@ -170,6 +171,9 @@ TOOL_OUTPUT_MAX_BYTES = 64_000  # stored in ToolExecution.output; larger outputs
 LLM_PROVIDER = env("LLM_PROVIDER", "mock")
 LLM_MODEL = env("LLM_MODEL", "")
 OLLAMA_BASE_URL = env("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
+OLLAMA_NUM_CTX = int(env("OLLAMA_NUM_CTX", "8192"))  # 8B model + 8k context fits an 8 GB GPU
+OLLAMA_NUM_PREDICT = int(env("OLLAMA_NUM_PREDICT", "2048"))  # cap a local model's reply length
+OLLAMA_THINK = env_bool("OLLAMA_THINK", False)
 EMBEDDING_PROVIDER = env("EMBEDDING_PROVIDER", "fake")
 EMBEDDING_MODEL = env("EMBEDDING_MODEL", "nomic-embed-text")
 EMBEDDING_DIMENSIONS = 768  # pgvector column size; changing it needs a migration

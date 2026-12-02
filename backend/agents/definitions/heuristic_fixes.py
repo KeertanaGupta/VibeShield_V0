@@ -245,13 +245,38 @@ def fix_dependency(finding, workspace: Path) -> dict | None:
     }
 
 
+REACT_HTML = re.compile(
+    r"<(?P<tag>[a-zA-Z][\w.]*)(?P<attrs>[^<>]*?)\s+dangerouslySetInnerHTML=\{\{\s*__html:\s*"
+    r"(?P<expr>[^{}]+?)\s*\}\}(?P<rest>[^<>]*?)\s*/>"
+)
+
+
+def fix_react_html(finding, workspace: Path) -> dict | None:
+    """Render user data as text instead of raw HTML (React escapes text content)."""
+    text = _read(workspace, finding.file_path)
+    if text is None or not finding.start_line:
+        return None
+    lines = text.splitlines()
+    for line in lines[max(finding.start_line - 2, 0) : finding.start_line + 3]:
+        match = REACT_HTML.search(line)
+        if match and text.count(match.group(0)) == 1:
+            attrs = (match["attrs"] + match["rest"]).rstrip()
+            fixed = f"<{match['tag']}{attrs}>{{{match['expr'].strip()}}}</{match['tag']}>"
+            return {
+                "edits": [{"path": finding.file_path, "find": match.group(0), "replace": fixed}],
+                "rationale": "Render the value as text (React escapes it) instead of injecting "
+                "it as raw HTML with dangerouslySetInnerHTML.",
+            }
+    return None
+
+
 def suggest(finding, workspace: Path) -> dict | None:
     if finding.category == "broken_access_control":
         if ":" in (finding.route or ""):
             return fix_object_level(finding, workspace)
         return fix_function_level(finding, workspace)
     if finding.category == "injection":
-        return fix_sql_concat(finding, workspace)
+        return fix_react_html(finding, workspace) or fix_sql_concat(finding, workspace)
     if finding.category == "exposed_secret":
         return fix_secret(finding, workspace)
     if finding.category == "vulnerable_dependency":

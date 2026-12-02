@@ -7,7 +7,6 @@ import pytest
 
 from agents.definitions.investigation import investigate_finding
 from agents.models import AgentTask, TaskType
-from agents.runtime import AgentRunError
 from agents.tests.test_mapper_analyzer import prepared, run_until_analysis, task_of
 from tools.models import ToolExecution
 from vibeshield.llm.mock import clear_scripts, respond, set_script
@@ -155,10 +154,12 @@ def test_investigation_cannot_use_runtime_tools(idor):
     )
 
 
-def test_investigation_failure_raises_for_orchestrator_retry(idor):
+def test_investigation_falls_back_when_the_model_fails(idor):
     set_script("investigation", lambda *a: respond("no result"))
-    with pytest.raises(AgentRunError):
-        investigate_finding(investigation_task(idor))
+    result = investigate_finding(investigation_task(idor))
+    assert result.status == "inconclusive"
+    assert result.output["verdict"] == "supported"  # deterministic investigation
+    assert "deterministic investigation used" in result.evidence[0].summary
 
 
 def test_secret_finding_hypothesis_is_none(scan):

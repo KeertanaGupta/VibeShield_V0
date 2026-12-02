@@ -1,0 +1,16 @@
+# INTENTIONALLY VULNERABLE benchmark app — bound to localhost only. Never deploy.
+services:
+  api:
+    image: node:24-alpine
+    working_dir: /app
+    volumes: ["./backend:/app"]
+    command: ["sh", "-c", "npm ci && npm start"]
+    ports: ["127.0.0.1:3105:4000"]
+  web:
+    image: node:24-alpine
+    working_dir: /app
+    volumes: ["./frontend:/app"]
+    environment: { API_URL: "http://api:4000" }
+    command: ["sh", "-c", "npm ci && npx vite --host 0.0.0.0 --port 5173"]
+    ports: ["127.0.0.1:5174:5173"]
+    depends_on: [api]

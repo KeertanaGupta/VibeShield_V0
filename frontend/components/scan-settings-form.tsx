@@ -19,6 +19,7 @@ type TestUser = { username: string; password: string; role: string };
 type Settings = {
   enabled_categories: string[];
   start_mode: string;
+  app_root: string;
   build_command: string;
   start_command: string;
   setup_commands: string[];
@@ -110,6 +111,14 @@ export default function ScanSettingsForm({ project, onSaved }: { project: Projec
       </p>
       <form onSubmit={save} className="flex flex-col gap-5 text-sm">
         <fieldset className="grid gap-3 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <Label>App folder (monorepos)</Label>
+            <Input value={s.app_root ?? ""} placeholder="auto-detect the backend (e.g. backend, apps/api)" onChange={(e) => setS({ ...s, app_root: e.target.value })} />
+            <p className="mt-1 text-xs text-zinc-500">
+              The app the sandbox builds and runs. Every app in the repository is still scanned, and a fix to any app is
+              tested in that app.
+            </p>
+          </div>
           <div>
             <Label>Build command (optional)</Label>
             <Input value={s.build_command} placeholder="npm run build" onChange={(e) => setS({ ...s, build_command: e.target.value })} />

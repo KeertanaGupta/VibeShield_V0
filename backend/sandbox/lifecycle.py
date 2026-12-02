@@ -272,10 +272,13 @@ def _start_services(client, run: SandboxRun, services: list[str]) -> None:
         time.sleep(2)  # let the databases finish accepting connections
 
 
-def _run_setup(client, run: SandboxRun, snapshot_id: str, config: dict, env: dict) -> None:
+def _run_setup(
+    client, run: SandboxRun, snapshot_id: str, config: dict, env: dict, app_root: str = "."
+) -> None:
     for index, command in enumerate(config.get("setup_commands") or []):
         spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase=f"setup-{index}")
         spec["environment"] = {**spec["environment"], **env}
+        spec["working_dir"] = _container_dir(app_root)
         container = client.containers.create(
             snapshot_id,
             command=shlex.split(command),
@@ -316,14 +319,13 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         _ensure_networks(client)
         _ensure_image(client)
         env = app_env(run, config)
-        has_lock = (workspace / "package-lock.json").is_file()
-        flags = "--no-audit --no-fund --loglevel=error"
-        # A patch may change package.json (dependency fix): `npm ci` then refuses the stale
-        # lockfile and `npm install` regenerates it (copied back below for the diff).
-        install = f"npm ci {flags} || npm install {flags}" if has_lock else f"npm install {flags}"
-        script = f"({install})"
+        apps, app_root = resolve_apps(workspace, config)
+        script = install_script(apps, workspace)
         if config.get("build_command"):
-            script += f" && {sandbox_command(config['build_command'])}"
+            script += (
+                f" && cd {shlex.quote(_container_dir(app_root))}"
+                f" && {sandbox_command(config['build_command'])}"
+            )
         build_spec = _spec(run, network=settings.SANDBOX_BUILD_NETWORK, phase="build")
         build_spec["environment"] = {**build_spec["environment"], **env}
         build = client.containers.create(
@@ -343,7 +345,8 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         if exit_code != 0:
             raise SandboxError(f"install/build failed ({exit_code}):\n{_logs(build, 40)}")
         if run.patch_id:
-            _copy_back_lockfile(build, workspace)
+            for app in apps:
+                _copy_back_lockfile(build, workspace, app["path"])
         snapshot = build.commit(
             repository="vibeshield-sbx",
             tag=f"run-{run.pk}",
@@ -354,11 +357,12 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         run.save(update_fields=["container_ids"])
 
         _start_services(client, run, config.get("services") or [])
-        _run_setup(client, run, snapshot.id, config, env)
+        _run_setup(client, run, snapshot.id, config, env, app_root)
 
         name = f"vs-sbx-{run.pk}"
         spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase="run")
         spec["environment"] = {**spec["environment"], **env, "PORT": str(port), "HOST": "0.0.0.0"}
+        spec["working_dir"] = _container_dir(app_root)
         app = client.containers.create(
             snapshot.id,
             command=shlex.split(sandbox_command(config["start_command"])),
@@ -379,6 +383,8 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
             "snapshot": snapshot.id,
             "env": env,
             "services": config.get("services") or [],
+            "app_root": app_root,
+            "apps": apps,
         }
         run.save()
         app.start()
@@ -400,10 +406,48 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         raise SandboxError(str(exc)) from exc
 
 
-def _copy_back_lockfile(container, workspace: Path) -> None:
+def _container_dir(app_path: str) -> str:
+    return "/app" if app_path in ("", ".") else f"/app/{app_path.strip('/')}"
+
+
+def resolve_apps(workspace: Path, config: dict) -> tuple[list[dict], str]:
+    """All Node apps in the workspace and the folder of the app the sandbox runs (D-039)."""
+    from scans.apps import detect_apps, primary_app
+
+    apps = detect_apps(workspace) or [{"path": ".", "role": "backend", "has_lockfile": False}]
+    root = (config.get("app_root") or "").strip().strip("/")
+    if root:
+        if not (workspace / root / "package.json").is_file():
+            raise SandboxError(f"app_root {root!r} has no package.json")
+        return apps, root
+    primary = primary_app(apps)
+    return apps, primary["path"] if primary else "."
+
+
+def install_script(apps: list[dict], workspace: Path) -> str:
+    """Install dependencies for every app (npm workspaces: once at the root)."""
+    flags = "--no-audit --no-fund --loglevel=error"
+    steps = []
+    workspace_root = any(a["path"] == "." and a.get("role") == "workspace" for a in apps)
+    for app in apps[:6]:
+        if workspace_root and app["path"] != ".":
+            continue  # installed by the workspace root
+        directory = shlex.quote(_container_dir(app["path"]))
+        # A patch may change package.json (dependency fix): `npm ci` then refuses the stale
+        # lockfile and `npm install` regenerates it (copied back for the diff).
+        if (workspace / app["path"] / "package-lock.json").is_file():
+            install = f"npm ci {flags} || npm install {flags}"
+        else:
+            install = f"npm install {flags}"
+        steps.append(f"(cd {directory} && ({install}))")
+    return " && ".join(steps) or f"npm install {flags}"
+
+
+def _copy_back_lockfile(container, workspace: Path, app_path: str = ".") -> None:
     """Bring a regenerated package-lock.json back into the patched workspace."""
+    target = workspace / app_path / "package-lock.json"
     try:
-        stream, _ = container.get_archive("/app/package-lock.json")
+        stream, _ = container.get_archive(f"{_container_dir(app_path)}/package-lock.json")
     except Exception:
         return
     data = io.BytesIO(b"".join(stream))
@@ -411,10 +455,12 @@ def _copy_back_lockfile(container, workspace: Path) -> None:
         member = tar.getmember("package-lock.json")
         if member.isfile() and member.size < 20_000_000:
             content = tar.extractfile(member).read()
-            (workspace / "package-lock.json").write_bytes(content)
+            target.write_bytes(content)
 
 
-def run_command(run: SandboxRun, argv: list[str], *, timeout: int, label: str) -> dict:
+def run_command(
+    run: SandboxRun, argv: list[str], *, timeout: int, label: str, app_path: str | None = None
+) -> dict:
     """Run a one-off command (e.g. `npm test`) in a fresh container from the run's snapshot,
     on the internal network, with the same locked-down spec. Never reaches the internet."""
     client = docker_client()
@@ -422,6 +468,9 @@ def run_command(run: SandboxRun, argv: list[str], *, timeout: int, label: str) -
     if not snapshot:
         raise SandboxError("sandbox has no snapshot to run commands from")
     spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase=label)
+    spec["working_dir"] = _container_dir(
+        app_path if app_path is not None else (run.runtime or {}).get("app_root", ".")
+    )
     spec["environment"] = {
         **spec["environment"],
         **((run.runtime or {}).get("env") or {}),

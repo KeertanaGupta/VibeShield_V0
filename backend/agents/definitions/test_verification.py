@@ -63,6 +63,20 @@ def _record_test_run(task, patch, sandbox_run, kind, result) -> None:
     )
 
 
+def affected_apps(sandbox_run, patch) -> list[str]:
+    """Apps whose tests must pass: the one the sandbox runs + every app the patch touches."""
+    from scans.apps import app_for_file
+
+    runtime = sandbox_run.runtime or {}
+    apps = runtime.get("apps") or []
+    paths = [runtime.get("app_root", ".")]
+    for file_path in patch.files_changed or []:
+        app = app_for_file(apps, file_path)
+        if app and app["path"] not in paths and app.get("role") != "workspace":
+            paths.append(app["path"])
+    return paths[:4]
+
+
 @handler(TaskType.RUN_TESTS)
 def run_tests(task) -> AgentResult:
     patch = Patch.objects.get(pk=task.input["patch_id"], finding=task.finding)
@@ -100,24 +114,25 @@ def run_tests(task) -> AgentResult:
             },
         )
     sandbox_run = SandboxRun.objects.get(pk=started.output["sandbox_run_id"])
+    targets = affected_apps(sandbox_run, patch)
+    suites: list[tuple[str, object]] = []
     try:
-        unit = _tool(task, "run_unit_tests")
-        integration = _tool(task, "run_integration_tests")
+        for app in targets:
+            suites.append(("unit", _tool(task, "run_unit_tests", app=app)))
+            suites.append(("integration", _tool(task, "run_integration_tests", app=app)))
         regression = _tool(task, "run_security_regression")
     finally:
         calls.append(_tool(task, "stop_sandbox").execution_id)
-    calls += [unit.execution_id, integration.execution_id, regression.execution_id]
-    for kind, result in (
-        ("unit", unit),
-        ("integration", integration),
-        ("security_regression", regression),
-    ):
+    calls += [r.execution_id for _, r in suites] + [regression.execution_id]
+    for kind, result in [*suites, ("security_regression", regression)]:
         _record_test_run(task, patch, sandbox_run, kind, result)
 
     def suite_ok(result) -> bool:
         return result.ok and (result.output.get("skipped") or result.output.get("passed"))
 
-    tests_passed = suite_ok(unit) and suite_ok(integration)
+    unit = next(r for k, r in suites if k == "unit")
+    integration = next(r for k, r in suites if k == "integration")
+    tests_passed = all(suite_ok(result) for _, result in suites)
     exploit_blocked = regression.ok and not regression.output.get("vulnerable", True)
     return AgentResult(
         status="succeeded",

@@ -1,0 +1,32 @@
+{
+  "app": "fullstack-notes",
+  "intentionally_vulnerable": true,
+  "monorepo": true,
+  "test_users": [
+    {"username": "alice", "password": "alice-test-pass"},
+    {"username": "bob", "password": "bob-test-pass"}
+  ],
+  "login": {"path": "/api/login", "token_field": "token", "scheme": "Bearer"},
+  "sandbox": {"app_root": "backend", "app_port": 4000, "health_path": "/api/health"},
+  "vulnerabilities": [
+    {
+      "id": "VULN-1",
+      "category": "broken_access_control",
+      "owasp": "A01:2021",
+      "cwe": "CWE-639",
+      "file": "backend/src/app.js",
+      "route": "GET /api/notes/:id",
+      "runtime": true,
+      "check": {"login_as": "alice", "method": "GET", "path": "/api/notes/2",
+                "vulnerable_if": {"status": [200], "body_contains": "Initech"}}
+    },
+    {
+      "id": "VULN-2",
+      "category": "injection",
+      "owasp": "A03:2021",
+      "cwe": "CWE-79",
+      "file": "frontend/src/App.jsx",
+      "runtime": false
+    }
+  ]
+}

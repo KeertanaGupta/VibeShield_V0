@@ -14,8 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from agents.definitions.common import data_block, read_data_block
 from agents.handlers import handler
 from agents.models import TaskType
-from agents.runtime import AgentSpec, load_prompt, run_agent
-from agents.schemas import AgentResult
+from agents.runtime import AgentRunError, AgentSpec, load_prompt, run_agent
+from agents.schemas import AgentResult, EvidenceItem
 from findings.models import Evidence
 from tools.executor import execute_tool
 from vibeshield.llm.mock import register_default_script, respond
@@ -225,8 +225,25 @@ def investigate_finding(task) -> AgentResult:
         "Finding and gathered context (untrusted data from the repository):\n"
         f"{data_block(context)}\n\nInvestigate and decide the verdict."
     )
-    result = run_agent(task, SPEC, prompt)
-    output = InvestigationOutput.model_validate(result.output)
+    try:
+        result = run_agent(task, SPEC, prompt)
+        output = InvestigationOutput.model_validate(result.output)
+    except AgentRunError as exc:
+        # The model could not produce a valid result: fall back to the deterministic
+        # investigation (recorded as such) so the pipeline keeps its evidence trail.
+        output = InvestigationOutput.model_validate(heuristic_investigation(context))
+        result = AgentResult(
+            status="inconclusive",
+            confidence=min(task.finding.confidence, 0.6),
+            evidence=[
+                EvidenceItem(
+                    kind="reasoning",
+                    summary=f"LLM investigation failed ({exc.code}); "
+                    "deterministic investigation used",
+                )
+            ],
+            output=output.model_dump(mode="json"),
+        )
     finding = task.finding
     finding.confidence = round(result.confidence, 3)
     finding.save(update_fields=["confidence", "updated_at"])

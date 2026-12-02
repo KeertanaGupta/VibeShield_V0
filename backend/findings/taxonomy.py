@@ -26,6 +26,8 @@ CATEGORY_DEFAULTS: dict[str, tuple[str, str]] = {
 # CWE -> OWASP 2021 (subset relevant to the five categories, from the OWASP mapping lists).
 CWE_TO_OWASP: dict[str, str] = {
     "CWE-22": "A01:2021",
+    "CWE-200": "A01:2021",
+    "CWE-922": "A04:2021",
     "CWE-284": "A01:2021",
     "CWE-285": "A01:2021",
     "CWE-639": "A01:2021",

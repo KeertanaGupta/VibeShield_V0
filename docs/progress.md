@@ -274,6 +274,20 @@ Updated at the end of every feature. The build order follows design doc §19.
   2. Fill in **Sandbox settings** (build and start commands, services, setup commands, env, test users and login).
   3. Start a scan.
 
+## Monorepo support (D-039) and Ollama-powered agents (D-040)
+- **Monorepos:**
+  - App detection with roles; the sandbox runs the primary app (`app_root`, editable in Sandbox settings).
+  - Dependencies installed for every app; tests run for each app a fix touches (frontend: tests plus `vite build`).
+  - Frontend Semgrep rules; frontend findings confirmed statically and verified by re-scanning.
+  - A React XSS heuristic fix.
+- **New benchmark `fullstack-notes`:** `backend/` (Express, IDOR) and `frontend/` (Vite + React, XSS). Both apps' tests pass and the frontend builds.
+- **Ollama:**
+  - The agents now run on `qwen3:8b` locally, with a context and reply size sized for an 8 GB GPU.
+  - Deterministic fallbacks keep scans moving when the local model produces invalid output.
+  - A stale-task watchdog retries tasks whose worker died.
+  - Note: Ollama scans are much slower than the mock (minutes per agent step).
+- **Verified:** 262 tests pass, 13/13 Semgrep rule tests pass, and tsc and eslint are clean.
+
 ## Known issues / notes
 - The frontend dev server in Docker doesn't always pick up file edits made on Windows. After changing frontend code, run `docker compose restart frontend`. (This was also why the AI security memory card seemed missing; it renders fine.)
 - **Remaining work:**

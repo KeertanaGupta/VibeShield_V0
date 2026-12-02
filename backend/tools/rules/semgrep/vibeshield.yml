@@ -206,3 +206,62 @@ rules:
     pattern-either:
       - pattern: 'cors({..., origin: "*", ..., credentials: true, ...})'
       - pattern: 'cors({..., origin: true, ..., credentials: true, ...})'
+
+  # --- Frontend (D-039) ----------------------------------------------------------------------
+  - id: vibeshield.react.dangerously-set-inner-html
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Data is rendered as raw HTML with dangerouslySetInnerHTML. If it can contain user input,
+      attackers can run scripts in other users' browsers (stored/reflected XSS). Render it as
+      text, or sanitize it (e.g. DOMPurify) first.
+    metadata:
+      category: injection
+      cwe: "CWE-79"
+      owasp: "A03:2021"
+      confidence: MEDIUM
+    patterns:
+      - pattern: "<$EL dangerouslySetInnerHTML={{__html: $X}} />"
+      - pattern-not: '<$EL dangerouslySetInnerHTML={{__html: "..."}} />'
+      - pattern-not: "<$EL dangerouslySetInnerHTML={{__html: DOMPurify.sanitize(...)}} />"
+      - pattern-not: "<$EL dangerouslySetInnerHTML={{__html: sanitize(...)}} />"
+
+  - id: vibeshield.frontend.token-in-localstorage
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      An auth token is stored in localStorage, where any injected script can read it. Prefer an
+      httpOnly, SameSite session cookie set by the server.
+    metadata:
+      category: auth_weakness
+      cwe: "CWE-922"
+      owasp: "A07:2021"
+      confidence: MEDIUM
+    patterns:
+      - pattern: localStorage.setItem($KEY, $VALUE)
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: (?i).*(token|jwt|auth|session|access).*
+
+  - id: vibeshield.frontend.secret-in-public-env
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A secret-looking value is read from a NEXT_PUBLIC_/VITE_ environment variable. These are
+      bundled into the JavaScript every visitor downloads; keep secrets on the server.
+    metadata:
+      category: exposed_secret
+      cwe: "CWE-200"
+      owasp: "A01:2021"
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern: process.env.$NAME
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: ^NEXT_PUBLIC_.*(SECRET|PRIVATE|PASSWORD|SERVICE_ROLE|API_KEY_SECRET).*
+      - patterns:
+          - pattern: import.meta.env.$NAME
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: ^VITE_.*(SECRET|PRIVATE|PASSWORD|SERVICE_ROLE).*

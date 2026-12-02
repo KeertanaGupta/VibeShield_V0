@@ -86,7 +86,13 @@ class OllamaProvider:
                     }
                     for t in tools
                 ],
-                "options": {"num_predict": max_tokens},
+                # Ollama's default context is small and silently truncates long prompts.
+                "options": {
+                    "num_predict": min(max_tokens, settings.OLLAMA_NUM_PREDICT),
+                    "num_ctx": settings.OLLAMA_NUM_CTX,
+                },
+                # qwen3 "thinking" makes every agent step much slower; off unless configured.
+                "think": settings.OLLAMA_THINK,
             },
         )
         message = data.get("message", {})

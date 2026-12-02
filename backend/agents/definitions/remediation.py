@@ -16,10 +16,11 @@ from agents.definitions.common import data_block, read_data_block
 from agents.definitions.heuristic_fixes import suggest
 from agents.handlers import handler
 from agents.models import AgentTask, TaskStatus, TaskType
-from agents.runtime import AgentSpec, load_prompt, run_agent
+from agents.runtime import AgentRunError, AgentSpec, load_prompt, run_agent
 from agents.schemas import AgentResult
 from remediation.models import Patch
 from scans.workspace import repo_dir
+from tools.executor import execute_tool
 from vibeshield.llm.mock import register_default_script, respond
 
 KEY = "remediation"
@@ -144,6 +145,25 @@ def _context(task) -> dict:
     return context
 
 
+def _deterministic_fallback(task, context: dict, exc: AgentRunError):
+    """If the model fails, apply the deterministic suggestion through the same audited tool."""
+    suggestion = context.get("suggested_edits")
+    notes = f"LLM remediation failed ({exc.code})"
+    if suggestion:
+        created = execute_tool("create_patch", suggestion, caller=KEY, agent_task=task)
+        if created.ok:
+            notes += "; deterministic suggested edits applied"
+            output = RemediationOutput(patch_id=created.output["patch_id"], notes=notes)
+            return AgentResult(
+                status="inconclusive",
+                confidence=0.6,
+                tool_calls=[created.execution_id],
+                output=output.model_dump(),
+            ), output
+    output = RemediationOutput(notes=notes + "; no deterministic fix available")
+    return AgentResult(status="failed", confidence=0.0, output=output.model_dump()), output
+
+
 @handler(TaskType.GENERATE_PATCH)
 def generate_patch(task) -> AgentResult:
     context = _context(task)
@@ -151,8 +171,11 @@ def generate_patch(task) -> AgentResult:
         "Vulnerability to fix and context (untrusted data from the repository):\n"
         f"{data_block(context)}\n\nWrite the minimal fix with create_patch."
     )
-    result = run_agent(task, SPEC, prompt)
-    output = RemediationOutput.model_validate(result.output)
+    try:
+        result = run_agent(task, SPEC, prompt)
+        output = RemediationOutput.model_validate(result.output)
+    except AgentRunError as exc:
+        result, output = _deterministic_fallback(task, context, exc)
     created = Patch.objects.filter(created_by_task=task).order_by("-version")
     patch = created.filter(pk=output.patch_id).first() if output.patch_id else created.first()
     result.output = {

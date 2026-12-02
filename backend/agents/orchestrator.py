@@ -294,10 +294,22 @@ def _after_analysis(task, result):
         create_task(scan, TT.INVESTIGATE_FINDING, finding=finding)
 
 
+def needs_runtime_validation(finding: Finding) -> bool:
+    """Access control, injection and auth issues are exploited in the sandbox — unless the
+    code lives in a frontend app (D-039): then the static evidence confirms it."""
+    if finding.category not in RUNTIME_CATEGORIES:
+        return False
+    from scans.apps import app_for_file
+
+    apps = ((finding.scan.app_map or {}).get("framework") or {}).get("apps") or []
+    app = app_for_file(apps, finding.file_path or "")
+    return not (app and app.get("role") == "frontend")
+
+
 def _after_investigation(task, result):
     finding = task.finding
     verdict = result.output.get("verdict", "inconclusive")
-    runtime = finding.category in RUNTIME_CATEGORIES
+    runtime = needs_runtime_validation(finding)
     if verdict == "refuted":
         transition(finding, FS.REJECTED, reason="investigation found evidence against")
     elif runtime:
@@ -432,3 +444,32 @@ def record_review(finding: Finding, reviewer, decision: str, comment: str = ""):
         transition(finding, FS.PATCH_REJECTED, reason="rejected by reviewer", actor=actor)
     maybe_finish_scan(finding.scan)
     return approval
+
+
+# --- watchdog: tasks whose worker died ---------------------------------------------------------
+
+
+def recover_stale_tasks() -> int:
+    """A worker killed mid-task (hard time limit, crash, restart) leaves its task `running`.
+    Treat anything running longer than its timeout + grace as a timed-out attempt: retry it
+    within max_attempts, otherwise fail it (and its finding / scan) — never leave it hanging."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    now = timezone.now()
+    recovered = 0
+    for task in AgentTask.objects.filter(status=TaskStatus.RUNNING).select_related("scan"):
+        deadline = (task.started_at or task.updated_at) + timedelta(
+            seconds=task.timeout_seconds + settings.TASK_WATCHDOG_GRACE_SECONDS
+        )
+        if deadline > now:
+            continue
+        _on_failure(
+            task,
+            "worker_lost",
+            "the worker stopped while running this task (timeout or restart)",
+            retry=True,
+        )
+        recovered += 1
+    return recovered

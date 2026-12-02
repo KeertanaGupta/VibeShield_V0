@@ -102,11 +102,31 @@ def _source_files(root: Path):
 
 @tool("detect_framework", NoArgs, needs_workspace=True)
 def detect_framework(ctx: ToolContext, args: NoArgs) -> dict:
-    pkg = _package_json(ctx)
+    from scans.apps import detect_apps, primary_app
+
+    assert ctx.workspace is not None
+    apps = detect_apps(ctx.workspace)
+    primary = primary_app(apps)
+    # In a monorepo describe the app the sandbox runs (the backend) and list every app.
+    root = ctx.workspace
+    if primary and primary["path"] != ".":
+        root = ctx.workspace / primary["path"]
+    try:
+        pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        pkg = _package_json(ctx)
+    all_deps: dict = {}
+    for app in apps:
+        try:
+            app_pkg = json.loads(
+                (ctx.workspace / app["path"] / "package.json").read_text(encoding="utf-8")
+            )
+            all_deps.update(app_pkg.get("dependencies") or {})
+            all_deps.update(app_pkg.get("devDependencies") or {})
+        except (OSError, json.JSONDecodeError):
+            pass
     deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
     framework = next((name for dep, name in FRAMEWORKS if dep in deps), "unknown")
-    assert ctx.workspace is not None
-    root = ctx.workspace
     has_ts = (root / "tsconfig.json").is_file()
     next_router = None
     if framework == "nextjs":
@@ -126,8 +146,10 @@ def detect_framework(ctx: ToolContext, args: NoArgs) -> dict:
             if k in {"start", "dev", "build", "test"}
         },
         "entrypoint": pkg.get("main"),
-        "databases": sorted({DATABASES[d] for d in deps if d in DATABASES}),
-        "auth_libraries": sorted(d for d in deps if d in AUTH_LIBS),
+        "databases": sorted({DATABASES[d] for d in all_deps if d in DATABASES}),
+        "auth_libraries": sorted(d for d in all_deps if d in AUTH_LIBS),
+        "apps": apps,
+        "primary_app": primary["path"] if primary else ".",
         "next_router": next_router,
         "has_docker_compose": any(
             (root / f).is_file() for f in ("docker-compose.yml", "compose.yaml", "compose.yml")

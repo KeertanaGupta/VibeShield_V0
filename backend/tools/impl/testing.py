@@ -11,8 +11,10 @@ import json
 import re
 from pathlib import Path
 
+from pydantic import Field
+
 from tools.impl.runtime import _require_run
-from tools.registry import ToolArgs, ToolContext, ToolError, tool
+from tools.registry import ToolArgs, ToolContext, ToolDenied, ToolError, tool
 
 NPM_DEFAULT_TEST = 'echo "Error: no test specified" && exit 1'
 
@@ -21,8 +23,23 @@ class NoArgs(ToolArgs):
     pass
 
 
-def _scripts(run) -> dict:
-    package = Path(run.workspace_ref) / "package.json"
+class AppArgs(ToolArgs):
+    # Monorepos (D-039): which app's tests to run; default = the app the sandbox runs.
+    app: str | None = Field(default=None, max_length=200, pattern=r"^[A-Za-z0-9_./-]+$")
+
+
+def _app_path(run, app: str | None) -> str:
+    runtime = run.runtime or {}
+    if app is None:
+        return runtime.get("app_root", ".")
+    known = {a["path"] for a in runtime.get("apps", [])} | {"."}
+    if app not in known:
+        raise ToolDenied(f"unknown app {app!r}; known apps: {sorted(known)}")
+    return app
+
+
+def _scripts(run, app_path: str = ".") -> dict:
+    package = Path(run.workspace_ref) / app_path / "package.json"
     try:
         return json.loads(package.read_text(encoding="utf-8")).get("scripts") or {}
     except (OSError, json.JSONDecodeError):
@@ -45,20 +62,32 @@ def _summary(output: str) -> dict:
     return counts
 
 
-def _run_script(ctx: ToolContext, script: str | None, label: str) -> dict:
+def _run_script(ctx: ToolContext, script: str | None, label: str, app: str | None = None) -> dict:
     from sandbox.lifecycle import SandboxError, run_command
 
     run = _require_run(ctx)
-    scripts = _scripts(run)
+    app_path = _app_path(run, app)
+    scripts = _scripts(run, app_path)
     if not script or script not in scripts or scripts[script].strip() == NPM_DEFAULT_TEST:
-        return {"skipped": True, "reason": f"no `{script}` script in package.json"}
+        return {
+            "skipped": True,
+            "app": app_path,
+            "reason": f"no `{script}` script in {app_path}/package.json",
+        }
     try:
-        result = run_command(run, ["npm", "run", "--silent", script], timeout=300, label=label)
+        result = run_command(
+            run,
+            ["npm", "run", "--silent", script],
+            timeout=300,
+            label=f"{label}-{app_path.replace('/', '-').strip('.-') or 'root'}",
+            app_path=app_path,
+        )
     except SandboxError as exc:
         raise ToolError(str(exc)) from exc
     return {
         "skipped": False,
-        "command": f"npm run {script}",
+        "app": app_path,
+        "command": f"npm run {script}" + (f" (in {app_path})" if app_path != "." else ""),
         "passed": result["exit_code"] == 0 and not result["timed_out"],
         "exit_code": result["exit_code"],
         "timed_out": result["timed_out"],
@@ -68,17 +97,24 @@ def _run_script(ctx: ToolContext, script: str | None, label: str) -> dict:
     }
 
 
-@tool("run_unit_tests", NoArgs, timeout_seconds=360)
-def run_unit_tests(ctx: ToolContext, args: NoArgs) -> dict:
-    return _run_script(ctx, "test", "unit")
+@tool("run_unit_tests", AppArgs, timeout_seconds=360)
+def run_unit_tests(ctx: ToolContext, args: AppArgs) -> dict:
+    return _run_script(ctx, "test", "unit", args.app)
 
 
-@tool("run_integration_tests", NoArgs, timeout_seconds=360)
-def run_integration_tests(ctx: ToolContext, args: NoArgs) -> dict:
+@tool("run_integration_tests", AppArgs, timeout_seconds=360)
+def run_integration_tests(ctx: ToolContext, args: AppArgs) -> dict:
+    """Integration tests; for a frontend app without them, a production build is the check."""
     run = _require_run(ctx)
-    scripts = _scripts(run)
+    app_path = _app_path(run, args.app)
+    scripts = _scripts(run, app_path)
     name = next((s for s in ("test:integration", "test:e2e", "test:api") if s in scripts), None)
-    return _run_script(ctx, name, "integration")
+    role = next(
+        (a.get("role") for a in (run.runtime or {}).get("apps", []) if a["path"] == app_path), None
+    )
+    if name is None and role == "frontend" and "build" in scripts:
+        name = "build"
+    return _run_script(ctx, name, "integration", args.app)
 
 
 def _confirmed_check(finding) -> tuple[dict | None, dict]:
@@ -119,6 +155,21 @@ def _rescan(ctx: ToolContext, finding, run) -> dict:
             "package": package,
             "after": f"{package} vulnerable versions remaining: {versions or 'none'}",
         }
+    if finding.source == "semgrep":
+        rule = finding.evidence.filter(kind="scanner_output").first() or None
+        rule_id = ((rule.content if rule else {}).get("summary") or "").split("rule ")[-1]
+        found = security.run_semgrep(patched, security.SemgrepArgs(paths=["."]))
+        still = [
+            f
+            for f in found["findings"]
+            if f["file"] == finding.file_path and (not rule_id or f["rule_id"] == rule_id)
+        ]
+        return {
+            "method": "rescan:semgrep",
+            "vulnerable": bool(still),
+            "after": f"{len(still)} match(es) of {rule_id or 'the rule'} left in "
+            f"{finding.file_path}",
+        }
     raise ToolError(f"no static re-check for {finding.category}")
 
 
@@ -133,7 +184,8 @@ def run_security_regression(ctx: ToolContext, args: NoArgs) -> dict:
         return {"category": finding.category, **_rescan(ctx, finding, run)}
     check, observed = _confirmed_check(finding)
     if check is None:
-        raise ToolError("no confirmed exploit with a regression check to replay")
+        # confirmed from static evidence (e.g. frontend code): re-scan the patched code
+        return {"category": finding.category, **_rescan(ctx, finding, run)}
     from agents.models import AgentTask
 
     driver = playbooks.Driver(
