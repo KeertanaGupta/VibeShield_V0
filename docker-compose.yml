@@ -79,6 +79,12 @@ services:
         condition: service_started
     networks: [core, dockerproxy, sandbox_run]
 
+  # Built (never run) by `docker compose build`: the image sandboxed apps run in (D-041).
+  sandbox-base:
+    build: ./sandbox
+    image: vibeshield-sandbox-base:1
+    profiles: ["build-only"]
+
   # Filtered Docker API: containers, images, networks, commit, start/stop only.
   # No exec, build, volumes, swarm, secrets, system or plugins.
   docker-proxy:

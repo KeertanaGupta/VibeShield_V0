@@ -29,8 +29,15 @@ from tools.registry import ToolArgs, ToolContext, ToolError, tool
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 SEMGREP_RULES = RULES_DIR / "semgrep" / "vibeshield.yml"
 GITLEAKS_CONFIG = RULES_DIR / "gitleaks.toml"
-LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml")
-SKIP_DIRS = {"node_modules", ".git", ".next", "dist", "build", "coverage"}
+# Lockfiles osv-scanner understands (D-041): Node, Python, Go, Rust, Ruby, PHP, Java, .NET.
+LOCKFILES = (
+    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+    "requirements.txt", "poetry.lock", "Pipfile.lock", "uv.lock", "pdm.lock",
+    "go.mod", "Cargo.lock", "Gemfile.lock", "composer.lock", "pom.xml", "gradle.lockfile",
+    "packages.lock.json",
+)
+SKIP_DIRS = {"node_modules", ".git", ".next", "dist", "build", "coverage", ".venv", "venv",
+             "site-packages", "vendor", "target"}
 MAX_FINDINGS = 500
 
 

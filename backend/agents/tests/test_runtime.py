@@ -167,3 +167,17 @@ def test_llm_errors_fail_the_run(task):
     with pytest.raises(AgentRunError):
         run_agent(task, AgentSpec(key="unregistered_agent", system_prompt="x"), "go")
     assert AgentRun.objects.get().status == "failed"
+
+
+def test_model_is_told_to_submit_near_the_iteration_limit(task, workspace):
+    seen = []
+
+    def script(system, messages, tools, context):
+        if context["iteration"] < 3:
+            return respond(tool_calls=[("read_file", {"path": "routes/orders.js"})])
+        seen.append(messages[-1]["results"][-1].content)
+        return respond(tool_calls=[(SUBMIT_RESULT, GOOD_RESULT)])
+
+    set_script("investigation", script)
+    run_agent(task, AgentSpec(key="investigation", system_prompt="x", max_iterations=4), "go")
+    assert "call submit_result now" in seen[0]

@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 SKIP_DIRS = {
+    "site-packages",
     "node_modules",
     ".git",
     ".next",
@@ -86,8 +88,57 @@ def _framework(deps: set[str]) -> str:
     return "unknown"
 
 
+PYTHON_MANIFESTS = ("requirements.txt", "pyproject.toml", "Pipfile", "setup.py", "manage.py")
+PYTHON_FRAMEWORKS = (
+    ("django", "django"),
+    ("fastapi", "fastapi"),
+    ("flask", "flask"),
+    ("starlette", "starlette"),
+    ("sanic", "sanic"),
+    ("aiohttp", "aiohttp"),
+)
+
+
+def _python_app(directory: Path, rel: Path, filenames: list[str]) -> dict | None:
+    """A Python app (D-041): any folder with a Python manifest or Django's manage.py."""
+    present = [m for m in PYTHON_MANIFESTS if m in filenames]
+    if not present:
+        return None
+    text = ""
+    for manifest in ("requirements.txt", "pyproject.toml", "Pipfile", "setup.py"):
+        if manifest in filenames:
+            try:
+                text += (directory / manifest).read_text(encoding="utf-8", errors="replace").lower()
+            except OSError:
+                pass
+    framework = (
+        "django"
+        if "manage.py" in filenames
+        else next(
+            (
+                name
+                for dep, name in PYTHON_FRAMEWORKS
+                if re.search(rf"(^|[\s\"'])({dep})\b", text, re.M)
+            ),
+            "unknown",
+        )
+    )
+    lockfiles = {"requirements.txt", "poetry.lock", "Pipfile.lock", "uv.lock"}
+    return {
+        "path": rel.as_posix() if rel.parts else ".",
+        "name": rel.name if rel.parts else "root",
+        "language": "python",
+        "framework": framework,
+        "role": "backend" if framework != "unknown" else "library",
+        "scripts": {},
+        "has_lockfile": bool(lockfiles & set(filenames)),
+        "runtime": "python",
+        "manifest": present[0],
+    }
+
+
 def detect_apps(root: Path) -> list[dict]:
-    """Every Node app (package.json) up to MAX_DEPTH levels below `root`."""
+    """Every Node app (package.json) and Python app up to MAX_DEPTH levels below `root`."""
     apps: list[dict] = []
     root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
@@ -95,6 +146,9 @@ def detect_apps(root: Path) -> list[dict]:
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         if len(rel.parts) >= MAX_DEPTH:
             dirnames[:] = []
+        python_app = _python_app(Path(dirpath), rel, filenames)
+        if python_app:
+            apps.append(python_app)
         if "package.json" not in filenames:
             continue
         try:
@@ -120,6 +174,7 @@ def detect_apps(root: Path) -> list[dict]:
                     if k in {"start", "dev", "build", "test", "migrate", "seed"}
                 },
                 "has_lockfile": (Path(dirpath) / "package-lock.json").is_file(),
+                "runtime": "node",
             }
         )
     return apps

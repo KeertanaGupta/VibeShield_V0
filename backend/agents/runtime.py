@@ -192,6 +192,16 @@ def run_agent(
                 execution_ids.append(result.execution_id)
                 content, is_error = _render_tool_output(result)
                 results.append(ToolResultMessage(call.id, content, is_error))
+            remaining = spec.max_iterations - iteration
+            if submitted is None and results and remaining <= 2:
+                # Small local models keep exploring; tell them the budget is nearly spent.
+                last = results[-1]
+                results[-1] = ToolResultMessage(
+                    last.tool_call_id,
+                    f"{last.content}\n\n[{remaining} turn(s) left: call {SUBMIT_RESULT} now "
+                    "with your best result from what you have seen.]",
+                    last.is_error,
+                )
             messages.append({"role": "tool", "results": results})
 
             if submitted is not None:

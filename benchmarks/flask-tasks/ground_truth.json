@@ -1,0 +1,55 @@
+{
+  "app": "flask-tasks",
+  "intentionally_vulnerable": true,
+  "language": "python",
+  "test_users": [
+    {"username": "alice", "password": "alice-test-pass"},
+    {"username": "bob", "password": "bob-test-pass"}
+  ],
+  "login": {"path": "/api/login", "token_field": "token", "scheme": "Bearer"},
+  "sandbox": {"app_port": 5000, "health_path": "/",
+              "start_command": "flask --app app run --host 0.0.0.0 --port 5000"},
+  "vulnerabilities": [
+    {
+      "id": "VULN-1",
+      "category": "broken_access_control",
+      "owasp": "A01:2021",
+      "cwe": "CWE-639",
+      "file": "app.py",
+      "route": "GET /api/tasks/:task_id",
+      "runtime": true,
+      "check": {"login_as": "alice", "method": "GET", "path": "/api/tasks/2",
+                "vulnerable_if": {"status": [200], "body_contains": "salaries"}}
+    },
+    {
+      "id": "VULN-2",
+      "category": "injection",
+      "owasp": "A03:2021",
+      "cwe": "CWE-89",
+      "file": "app.py",
+      "route": "GET /api/tasks/search",
+      "runtime": true,
+      "check": {"login_as": "alice", "method": "GET", "path": "/api/tasks/search?q=%25%27%20OR%201%3D1%20--",
+                "vulnerable_if": {"status": [200], "body_contains": "salaries"}}
+    },
+    {
+      "id": "VULN-3",
+      "category": "exposed_secret",
+      "owasp": "A07:2021",
+      "cwe": "CWE-798",
+      "file": "app.py",
+      "runtime": false
+    },
+    {
+      "id": "VULN-4",
+      "category": "vulnerable_dependency",
+      "owasp": "A06:2021",
+      "cwe": "CWE-502",
+      "file": "requirements.txt",
+      "package": "PyYAML",
+      "vulnerable_version": "5.3.1",
+      "fixed_version": "5.4",
+      "runtime": false
+    }
+  ]
+}

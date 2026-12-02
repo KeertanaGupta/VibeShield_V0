@@ -151,6 +151,7 @@ def benchmark_root(settings, tmp_path):
     (app / "README.md").write_text("# Orders IDOR benchmark\nINTENTIONALLY VULNERABLE\n")
     (app / "VULNERABILITIES.md").write_text("ground truth\n")
     (app / "package.json").write_text('{"name": "orders-idor"}')
+    (app / "ground_truth.json").write_text('{"app": "orders-idor"}')
     (root / "not-an-app").mkdir()
     settings.BENCHMARKS_ROOT = root
     return root

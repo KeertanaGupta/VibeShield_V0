@@ -33,8 +33,14 @@ INDEX_EXT = {
     ".sql",
     ".prisma",
     ".graphql",
+    ".py",
+    ".go",
+    ".java",
+    ".php",
+    ".rb",
 }
-SKIP_DIRS = {"node_modules", ".git", ".next", "dist", "build", "coverage", ".turbo"}
+SKIP_DIRS = {"node_modules", ".git", ".next", "dist", "build", "coverage", ".turbo", ".venv",
+             "venv", "site-packages", "__pycache__", "vendor", "target"}
 SKIP_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml"}
 WINDOW = 40
 OVERLAP = 10

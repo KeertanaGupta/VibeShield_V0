@@ -24,8 +24,12 @@ SKIP_DIRS = {
     "test",
     "tests",
     "__tests__",
+    ".venv",
+    "venv",
+    "site-packages",
+    "__pycache__",
 }
-SOURCE_EXT = {".js", ".cjs", ".mjs", ".ts", ".tsx", ".jsx"}
+SOURCE_EXT = {".js", ".cjs", ".mjs", ".ts", ".tsx", ".jsx", ".py"}
 MAX_FILES = 2000
 
 FRAMEWORKS = [  # (dependency, framework name)
@@ -192,6 +196,68 @@ def _next_route_path(rel: Path) -> str:
     return "/" + "/".join(converted)
 
 
+# --- Python routes (D-041): Flask / FastAPI decorators, Django urls.py -------------------------
+
+PY_DECORATOR_ROUTE = re.compile(
+    r"^(?P<indent>[ \t]*)@(?P<obj>[A-Za-z_][\w.]*)\."
+    r"(?P<kind>route|get|post|put|patch|delete|api_route)"
+    r"\(\s*(?P<q>['\"])(?P<path>/[^'\"]*)(?P=q)(?P<rest>[^\n]*)",
+    re.MULTILINE,
+)
+PY_METHODS = re.compile(r"methods\s*=\s*\[([^\]]*)\]")
+DJANGO_PATH = re.compile(
+    r"\b(?:re_)?path\(\s*r?(?P<q>['\"])(?P<path>[^'\"]*)(?P=q)\s*,\s*(?P<view>[\w.]+)"
+)
+
+
+def _py_param(path: str) -> str:
+    """'/orders/<int:order_id>' or '/orders/{order_id}' -> '/orders/:order_id'."""
+    path = re.sub(r"<(?:[a-z]+:)?(\w+)>", r":\1", path)
+    return re.sub(r"\{(\w+)(?::[^}]*)?\}", r":\1", path)
+
+
+def python_routes(text: str, rel: str) -> list[dict]:
+    lines = text.splitlines()
+    routes = []
+    for match in PY_DECORATOR_ROUTE.finditer(text):
+        line_no = text.count(chr(10), 0, match.start()) + 1
+        if match["kind"] in {"route", "api_route"}:
+            found = PY_METHODS.search(match["rest"])
+            methods = (
+                [m.strip(" '\"").upper() for m in found.group(1).split(",")] if found else ["GET"]
+            )
+        else:
+            methods = [match["kind"].upper()]
+        # decorators stacked on the same function (above and below the route decorator)
+        # and FastAPI Depends(...) in its signature
+        middlewares = []
+        index = line_no - 2
+        while index >= 0 and lines[index].lstrip().startswith("@"):
+            middlewares.append(re.match(r"\s*@([\w.]+)", lines[index]).group(1).split(".")[-1])
+            index -= 1
+        for following in lines[line_no : line_no + 8]:
+            stripped = following.lstrip()
+            if stripped.startswith("@"):
+                middlewares.append(re.match(r"\s*@([\w.]+)", following).group(1).split(".")[-1])
+            elif stripped.startswith(("def ", "async def ")):
+                middlewares += re.findall(r"Depends\(\s*([\w.]+)", following)
+                break
+        for method in methods:
+            routes.append(
+                {"method": method, "path": _py_param(match["path"]), "file": rel,
+                 "line": line_no, "middlewares": middlewares, "framework": "python"}
+            )
+    if rel.endswith("urls.py"):
+        for match in DJANGO_PATH.finditer(text):
+            path = "/" + _py_param(match["path"]).lstrip("^").rstrip("$").lstrip("/")
+            routes.append(
+                {"method": "ANY", "path": path, "file": rel,
+                 "line": text.count(chr(10), 0, match.start()) + 1,
+                 "middlewares": [], "view": match["view"], "framework": "django"}
+            )
+    return routes
+
+
 @tool("discover_routes", NoArgs, needs_workspace=True)
 def discover_routes(ctx: ToolContext, args: NoArgs) -> dict:
     assert ctx.workspace is not None
@@ -204,6 +270,9 @@ def discover_routes(ctx: ToolContext, args: NoArgs) -> dict:
         for mount in USE_MOUNT.finditer(text):
             mounts[mount["router"]] = mount["prefix"].rstrip("/")
         rel_path = Path(rel)
+        if rel_path.suffix == ".py":
+            routes.extend(python_routes(text, rel))
+            continue
         is_next_api = ("api" in rel_path.parts) and rel_path.parts[0] in {"app", "pages", "src"}
         if is_next_api and rel_path.name.startswith("route."):
             for match in NEXT_HANDLER.finditer(text):

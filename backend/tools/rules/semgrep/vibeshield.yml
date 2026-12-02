@@ -265,3 +265,99 @@ rules:
           - metavariable-regex:
               metavariable: $NAME
               regex: ^VITE_.*(SECRET|PRIVATE|PASSWORD|SERVICE_ROLE).*
+
+  # --- Python (D-041): Flask / FastAPI / Django ---------------------------------------------
+  - id: vibeshield.python.idor-missing-ownership-check
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Route loads a record by an id from the URL and returns it without checking that it
+      belongs to the current user. Any logged-in user may read other users' data (IDOR).
+    metadata:
+      category: broken_access_control
+      cwe: "CWE-639"
+      owasp: "A01:2021"
+      confidence: MEDIUM
+    patterns:
+      - pattern: |
+          @$APP.$METHOD($PATH, ...)
+          def $FUNC(..., $ID, ...):
+            ...
+      - metavariable-regex:
+          metavariable: $METHOD
+          regex: ^(route|get|put|patch|delete)$
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: (?i).*(<[^>]*id>|\{[^}]*id\}).*
+      - pattern-not-regex: (?s)current_user|g\.user|request\.user|session\[|owner|user_id\s*[!=]=
+
+  - id: vibeshield.python.admin-route-without-role-check
+    languages: [python]
+    severity: WARNING
+    message: Admin route without a role/permission check; any logged-in user can call it.
+    metadata:
+      category: broken_access_control
+      cwe: "CWE-862"
+      owasp: "A01:2021"
+      confidence: MEDIUM
+    patterns:
+      - pattern: |
+          @$APP.$METHOD($PATH, ...)
+          def $FUNC(...):
+            ...
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: ^['"]?/(api/)?admin(/|['"]|$).*
+      - pattern-not-regex: (?i)(admin|role|permission|staff|superuser)_required|is_admin|is_staff|is_superuser|has_perm|require_role
+
+  - id: vibeshield.python.sql-string-formatting
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL is built with string formatting and executed. Use parameters
+      (cursor.execute(sql, params) / text() with bind parameters) instead.
+    metadata:
+      category: injection
+      cwe: "CWE-89"
+      owasp: "A03:2021"
+      confidence: HIGH
+    pattern-either:
+      - pattern: $CUR.execute(f"...", ...)
+      - pattern: $CUR.execute("..." % $X, ...)
+      - pattern: $CUR.execute("...".format(...), ...)
+      - pattern: $CUR.execute("..." + $X, ...)
+      - patterns:
+          - pattern: $CUR.execute($SQL, ...)
+          - pattern-inside: |
+              $SQL = f"..."
+              ...
+      - pattern: $M.objects.raw(f"...", ...)
+      - pattern: text(f"...")
+
+  - id: vibeshield.python.shell-injection
+    languages: [python]
+    severity: ERROR
+    message: A shell command is built from data (OS command injection).
+    metadata:
+      category: injection
+      cwe: "CWE-78"
+      owasp: "A03:2021"
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: os.system(f"...")
+      - pattern: os.system("..." + $X)
+      - pattern: subprocess.$F(f"...", ..., shell=True, ...)
+      - pattern: subprocess.$F("..." + $X, ..., shell=True, ...)
+
+  - id: vibeshield.python.jwt-without-verification
+    languages: [python]
+    severity: ERROR
+    message: JWT signature verification is disabled, so forged tokens are accepted.
+    metadata:
+      category: auth_weakness
+      cwe: "CWE-347"
+      owasp: "A07:2021"
+      confidence: HIGH
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)

@@ -62,11 +62,49 @@ def _summary(output: str) -> dict:
     return counts
 
 
+def _runtime(run, app_path: str) -> str:
+    app = next((a for a in (run.runtime or {}).get("apps", []) if a["path"] == app_path), None)
+    return (app or {}).get("runtime", "node")
+
+
+def _run_python_tests(run, app_path: str, script: str | None, label: str) -> dict:
+    """Python apps (D-041): pytest for unit tests; no separate integration suite."""
+    from sandbox.lifecycle import SandboxError, run_command
+
+    root = Path(run.workspace_ref) / app_path
+    has_tests = any(root.glob("test_*.py")) or any(root.glob("tests/test_*.py")) or any(
+        root.glob("tests/**/test_*.py")
+    )
+    if script != "test" or not has_tests:
+        return {"skipped": True, "app": app_path, "reason": "no pytest tests for this app"}
+    try:
+        result = run_command(run, ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                             timeout=300, label=f"{label}-py", app_path=app_path)
+    except SandboxError as exc:
+        raise ToolError(str(exc)) from exc
+    counts = {}
+    passed_m = re.search(r"(\d+) passed", result["output"])
+    failed_m = re.search(r"(\d+) failed", result["output"])
+    if passed_m or failed_m:
+        counts = {"pass": int(passed_m.group(1)) if passed_m else 0,
+                  "fail": int(failed_m.group(1)) if failed_m else 0}
+        counts["tests"] = counts["pass"] + counts["fail"]
+    return {
+        "skipped": False, "app": app_path, "command": "python -m pytest -q",
+        "passed": result["exit_code"] == 0 and not result["timed_out"],
+        "exit_code": result["exit_code"], "timed_out": result["timed_out"],
+        "summary": counts, "output": result["output"][-8000:],
+        "duration_ms": result["duration_ms"],
+    }
+
+
 def _run_script(ctx: ToolContext, script: str | None, label: str, app: str | None = None) -> dict:
     from sandbox.lifecycle import SandboxError, run_command
 
     run = _require_run(ctx)
     app_path = _app_path(run, app)
+    if _runtime(run, app_path) == "python":
+        return _run_python_tests(run, app_path, script, label)
     scripts = _scripts(run, app_path)
     if not script or script not in scripts or scripts[script].strip() == NPM_DEFAULT_TEST:
         return {

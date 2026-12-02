@@ -329,3 +329,18 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - **Ollama settings:** `num_ctx = 8192`, so the 8B model plus its context fits an 8 GB GPU (12k spilled 15% onto the CPU). `num_predict` is capped at 2048, and qwen3 thinking mode is off for speed.
   - **Fallbacks:** if the local model fails to produce a valid result, the Investigation and Remediation agents fall back to the deterministic logic. The Mapper, Analyzer and Validation agents already did. The fallback is recorded in the result, so evaluations can tell LLM results from fallback results.
   - **Watchdog:** the core worker checks every minute for tasks still `running` past their timeout plus 120 s (the worker died, was restarted or was hard-killed). It retries them within `max_attempts` or fails them, so nothing hangs forever.
+
+## D-041 — Python language adapter (first non-Node language)
+- **Date:** 2026-12-02 · **Status:** Accepted (Keertana asked for multi-language support; Python first, then Java, PHP and Go)
+- **Decision:**
+  - **Sandbox base image:** `vibeshield-sandbox-base:1`, built from `sandbox/Dockerfile` (Python 3.12 slim plus the Node 24 binaries, user `app` uid 1000). Build it once with `docker compose --profile build-only build sandbox-base`. The fixed container spec (D-007) is unchanged.
+  - **Detection:** `scans/apps.py` treats any folder with `requirements.txt`, `pyproject.toml`, `Pipfile`, `setup.py` or `manage.py` as a Python app (`runtime: python`). The framework is django, fastapi, flask, starlette, sanic or aiohttp; with a framework the role is `backend`, otherwise `library`. Python and Node apps mix freely in a monorepo.
+  - **Install:** each Python app gets its own virtualenv: `python -m venv .venv && .venv/bin/pip install -r requirements.txt` (or `pip install .`). Commands for that app run with the venv on `PATH`.
+  - **Start:** if no start command is configured, it is inferred: Django `manage.py runserver`, FastAPI/Starlette `uvicorn <module>:app`, Flask `flask --app <module> run`, otherwise `python <module>.py`.
+  - **Tests:** `run_unit_tests` runs `python -m pytest` for Python apps, so `pytest` must be in the app's requirements (the run network has no internet). There's no separate integration suite.
+  - **Mapping:** Python routes are read from Flask/FastAPI decorators and Django `path()`/`re_path()`, with auth decorators and `Depends(...)` recorded as middlewares.
+  - **Scanning:** 5 Python Semgrep rules (IDOR without an ownership filter, SQL built with f-strings/`%`/`+`, hard-coded `SECRET_KEY`, admin route without a role check, `yaml.load` without a safe loader). gitleaks and osv-scanner already cover Python; the lockfile list now also includes `requirements.txt`, `poetry.lock`, `Pipfile.lock`, `uv.lock`, `go.mod`, `composer.lock`, `pom.xml` and others.
+  - **Fixing:** the LLM Remediation agent writes the patch. There's no Python heuristic fixer yet; the fallback only applies the Semgrep autofix or suggested edits.
+  - **Agent loop:** when two or fewer iterations are left, the tool reply tells the model to call `submit_result` now. Small local models otherwise keep exploring until they hit the cap (seen in scan S-16).
+  - **Benchmarks:** listed when the folder has `VULNERABILITIES.md` and `ground_truth.json` (no longer `package.json`). New benchmark `flask-tasks`.
+- **Reason:** Python (Flask, FastAPI, Django) is the most common non-JavaScript backend in AI-generated apps.

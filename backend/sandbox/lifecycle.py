@@ -132,6 +132,11 @@ def _ensure_image(client) -> None:
     try:
         client.images.get(settings.SANDBOX_BASE_IMAGE)
     except docker.errors.ImageNotFound:
+        if settings.SANDBOX_BASE_IMAGE.startswith("vibeshield-"):
+            raise SandboxError(
+                "sandbox base image missing: run "
+                "`docker compose --profile build-only build sandbox-base`"
+            ) from None
         client.images.pull(settings.SANDBOX_BASE_IMAGE)
 
 
@@ -322,9 +327,11 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         apps, app_root = resolve_apps(workspace, config)
         script = install_script(apps, workspace)
         if config.get("build_command"):
+            venv_path = app_path_env(apps, app_root).get("PATH")
+            prefix = f"PATH={shlex.quote(venv_path)} " if venv_path else ""
             script += (
                 f" && cd {shlex.quote(_container_dir(app_root))}"
-                f" && {sandbox_command(config['build_command'])}"
+                f" && {prefix}{sandbox_command(config['build_command'])}"
             )
         build_spec = _spec(run, network=settings.SANDBOX_BUILD_NETWORK, phase="build")
         build_spec["environment"] = {**build_spec["environment"], **env}
@@ -357,15 +364,25 @@ def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
         run.save(update_fields=["container_ids"])
 
         _start_services(client, run, config.get("services") or [])
-        _run_setup(client, run, snapshot.id, config, env, app_root)
+        _run_setup(
+            client, run, snapshot.id, config, {**app_path_env(apps, app_root), **env}, app_root
+        )
 
+        primary = next((a for a in apps if a["path"] == app_root), None)
+        start_command = default_start_command(primary, config, workspace)
         name = f"vs-sbx-{run.pk}"
         spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase="run")
-        spec["environment"] = {**spec["environment"], **env, "PORT": str(port), "HOST": "0.0.0.0"}
+        spec["environment"] = {
+            **spec["environment"],
+            **app_path_env(apps, app_root),
+            **env,
+            "PORT": str(port),
+            "HOST": "0.0.0.0",
+        }
         spec["working_dir"] = _container_dir(app_root)
         app = client.containers.create(
             snapshot.id,
-            command=shlex.split(sandbox_command(config["start_command"])),
+            command=shlex.split(sandbox_command(start_command)),
             name=name,
             hostname=name,
             **spec,
@@ -417,11 +434,53 @@ def resolve_apps(workspace: Path, config: dict) -> tuple[list[dict], str]:
     apps = detect_apps(workspace) or [{"path": ".", "role": "backend", "has_lockfile": False}]
     root = (config.get("app_root") or "").strip().strip("/")
     if root:
-        if not (workspace / root / "package.json").is_file():
-            raise SandboxError(f"app_root {root!r} has no package.json")
+        if not any(a["path"] == root for a in apps):
+            raise SandboxError(
+                f"app_root {root!r} is not an app (no package.json or Python manifest)"
+            )
         return apps, root
     primary = primary_app(apps)
     return apps, primary["path"] if primary else "."
+
+
+def _python_install(app_dir: Path) -> str:
+    """Python apps get their own virtualenv in their folder (D-041)."""
+    pip = ".venv/bin/pip install --no-cache-dir --disable-pip-version-check -q"
+    if (app_dir / "requirements.txt").is_file():
+        target = f"{pip} -r requirements.txt"
+    elif (app_dir / "pyproject.toml").is_file() or (app_dir / "setup.py").is_file():
+        target = f"{pip} ."
+    else:
+        target = "true"
+    return f"python -m venv .venv && {target}"
+
+
+def app_path_env(apps: list[dict], app_path: str) -> dict[str, str]:
+    """PATH (and venv) so commands of a Python app use its virtualenv."""
+    app = next((a for a in apps if a["path"] == app_path), None)
+    if not app or app.get("runtime") != "python":
+        return {}
+    venv = f"{_container_dir(app_path)}/.venv"
+    return {"VIRTUAL_ENV": venv, "PATH": f"{venv}/bin:/usr/local/bin:/usr/bin:/bin"}
+
+
+def default_start_command(app: dict | None, config: dict, workspace: Path) -> str:
+    """`npm start` unless the app is Python and no command was configured (D-041)."""
+    command = config.get("start_command") or "npm start"
+    if not app or app.get("runtime") != "python" or command != "npm start":
+        return command
+    port, app_dir = config["app_port"], workspace / app["path"]
+    if app.get("framework") == "django":
+        return f"python manage.py runserver 0.0.0.0:{port} --noreload"
+    module = next(
+        (m for m in ("main", "app", "server", "wsgi", "asgi") if (app_dir / f"{m}.py").is_file()),
+        "app",
+    )
+    if app.get("framework") in {"fastapi", "starlette"}:
+        return f"uvicorn {module}:app --host 0.0.0.0 --port {port}"
+    if app.get("framework") == "flask":
+        return f"flask --app {module} run --host 0.0.0.0 --port {port}"
+    return f"python {module}.py"
 
 
 def install_script(apps: list[dict], workspace: Path) -> str:
@@ -430,9 +489,12 @@ def install_script(apps: list[dict], workspace: Path) -> str:
     steps = []
     workspace_root = any(a["path"] == "." and a.get("role") == "workspace" for a in apps)
     for app in apps[:6]:
+        directory = shlex.quote(_container_dir(app["path"]))
+        if app.get("runtime") == "python":
+            steps.append(f"(cd {directory} && {_python_install(workspace / app['path'])})")
+            continue
         if workspace_root and app["path"] != ".":
             continue  # installed by the workspace root
-        directory = shlex.quote(_container_dir(app["path"]))
         # A patch may change package.json (dependency fix): `npm ci` then refuses the stale
         # lockfile and `npm install` regenerates it (copied back for the diff).
         if (workspace / app["path"] / "package-lock.json").is_file():
@@ -477,6 +539,8 @@ def run_command(
         "CI": "true",
         "NODE_ENV": "test",
     }
+    target_app = app_path if app_path is not None else (run.runtime or {}).get("app_root", ".")
+    spec["environment"].update(app_path_env((run.runtime or {}).get("apps", []), target_app))
     container = client.containers.create(
         snapshot, command=argv, name=f"vs-sbx-{run.pk}-{label}", **spec
     )

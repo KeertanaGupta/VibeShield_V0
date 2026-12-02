@@ -1,0 +1,6 @@
+# INTENTIONALLY VULNERABLE benchmark app — bound to localhost only. Never deploy.
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:3106:5000"

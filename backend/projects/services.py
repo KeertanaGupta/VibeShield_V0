@@ -36,7 +36,7 @@ def list_benchmarks() -> list[dict]:
         return []
     apps = []
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
-        if (path / "VULNERABILITIES.md").is_file() and (path / "package.json").is_file():
+        if (path / "VULNERABILITIES.md").is_file() and (path / "ground_truth.json").is_file():
             readme = path / "README.md"
             title = path.name
             if readme.is_file():

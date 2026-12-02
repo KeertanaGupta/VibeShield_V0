@@ -60,6 +60,7 @@ The repository is the only memory between sessions. Keep these docs accurate.
 Docker Compose is the only way to run the stack; there is no Makefile (D-010). Docker Desktop must be running.
 
 ```powershell
+docker compose --profile build-only build sandbox-base   # once: sandbox base image (D-041)
 docker compose up -d --build
 docker compose exec backend python manage.py migrate
 docker compose exec backend pytest                      # everything except Docker tests
