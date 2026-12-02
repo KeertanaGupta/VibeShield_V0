@@ -310,4 +310,11 @@ Updated at the end of every feature. The build order follows design doc §19.
   ```powershell
   docker compose exec backend python manage.py scan_benchmark flask-tasks --timeout 3600
   ```
-- **Next:** Java (Spring), PHP (Laravel) and Go adapters.
+- **Live Ollama scan S-17 (flask-tasks):** finished end to end.
+  - **Found:** the IDOR and the SQL injection, both **confirmed by real attacks** in the sandbox, plus 4 vulnerable packages (PyYAML 5.3.1, flask, pytest, pygments).
+  - **Fixed and verified:** the 4 dependency findings, which are waiting for human review.
+  - **Fix failed:** the IDOR and the SQL injection. `qwen3:8b` either ran out of turns or submitted without creating a patch, and Python has no deterministic fallback fixer yet.
+  - **Missed:** the hard-coded `SECRET_KEY`, because there is no Python secret rule and gitleaks didn't flag it.
+  - The Analyzer ran out of turns and kept all candidates, so nothing was wrongly dropped.
+- **Gaps for real Django + FastAPI + React projects:** one backend runs per sandbox; no Django CSRF session login; Django `manage.py test` isn't run; no Ollama stand-in inside the sandbox; no Python fallback fixes or secret rule.
+- **Next:** close those gaps, then the Java (Spring), PHP (Laravel) and Go adapters.
