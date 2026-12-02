@@ -297,3 +297,17 @@ Status values: **Accepted** (Keertana approved), **Proposed** (awaiting approval
   - `GET /api/projects/{id}/security-rules/` lists the rules.
   - `GET /api/projects/{id}/security-rules/preview/` shows the rendered block.
   - The project page in the dashboard shows the memory.
+
+## D-038 — Real-repository sandbox support
+- **Date:** 2026-12-02 · **Status:** Accepted
+- **Decision:** project scan settings now also cover:
+  - **Build command** (e.g. `npm run build`): runs after `npm ci` in the build phase, with registry access.
+  - **Setup commands** (e.g. migrations, seed data): run after the services start, on the internal network.
+  - **Helper services:** `postgres`, `mysql`, `mongo` and `redis`, from official images with fixed test credentials and a per-run hostname. The app receives `DATABASE_URL`, `REDIS_URL` and similar automatically. These containers use the same limits plus only `CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE` and `FOWNER` (needed to initialize the database). They are not privileged, have no mounts or ports, and are destroyed (with their volumes) after each run.
+  - **Environment variables** (test values only). `{postgres}`-style placeholders resolve to the service hostnames.
+  - **Login modes:** token or cookie session; JSON or form body; configurable username and password field names.
+- **Safety:** all commands are still split into arguments with no shell operators. Sandbox HTTP no longer follows redirects, so login cookies and real exploit status codes are kept.
+- **Patched apps:** when a patch makes the app read a new environment variable (e.g. a secret moved to `SESSION_SECRET`), the verification sandbox gives it a random test value, as a deployment would.
+- **Benchmarks:** may declare a `sandbox` section in `ground_truth.json`, which is applied when connected.
+- **Dashboard:** a "Sandbox settings" form on the project page.
+- **Still not supported:** running an arbitrary `docker-compose.yml` (D-024), non-Node apps, and CSRF-protected form logins.

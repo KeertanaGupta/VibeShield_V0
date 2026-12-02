@@ -29,6 +29,7 @@ export type Project = {
   repository: Repository | null;
   last_scan: { id: number; status: string; phase: string; created_at: string } | null;
   created_at: string;
+  updated_at: string;
 };
 
 export type Scan = {

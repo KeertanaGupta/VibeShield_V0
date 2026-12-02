@@ -260,6 +260,20 @@ Updated at the end of every feature. The build order follows design doc §19.
 - API: `GET /api/projects/{id}/security-rules/`.
 - **Verified:** 33 tests in the findings and integrations suites pass, covering rule generation, merge, idempotency, the export containing the rules, and the API.
 
+## Real-repository support (D-038)
+- **Sandbox:** build step, helper services (Postgres, MySQL, MongoDB, Redis), setup commands, environment variables, and cookie or form login with custom field names.
+- **Dashboard:** a "Sandbox settings" form on the project page.
+- **Fixer:**
+  - The IDOR heuristic now detects how the app identifies the current user (`req.session.userId`, `req.user.id`, …) and the owner column (`owner_id`).
+  - The secret heuristic names the variable from its context (`SESSION_SECRET`) and is TypeScript-safe.
+- **New benchmark `invoices-pg`** (realistic): TypeScript build, PostgreSQL, migrations, cookie sessions, login with `email`. Its ground truth is an IDOR and a hard-coded session secret.
+- **Live result:** both findings were **confirmed, fixed and verified** (exploit 200 → 403, 5 functional tests pass after each fix).
+- **Verified:** 250 tests plus 2 real-Docker tests pass; ruff, tsc and eslint are clean.
+- **How to use it on your own repo:**
+  1. Connect it through GitHub.
+  2. Fill in **Sandbox settings** (build and start commands, services, setup commands, env, test users and login).
+  3. Start a scan.
+
 ## Known issues / notes
 - The frontend dev server in Docker doesn't always pick up file edits made on Windows. After changing frontend code, run `docker compose restart frontend`. (This was also why the AI security memory card seemed missing; it renders fine.)
 - **Remaining work:**

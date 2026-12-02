@@ -174,3 +174,53 @@ def test_list_and_connect_local_benchmark(client, new_project, benchmark_root):
         format="json",
     )
     assert bad.status_code == 400
+
+
+def test_scan_settings_validation_for_real_apps(client):
+    good = {
+        "name": "real",
+        "scan_settings": {
+            "build_command": "npm run build",
+            "setup_commands": ["npm run migrate", ""],
+            "services": ["postgres", "postgres", "redis"],
+            "env": {"SESSION_SECRET": "test-only", "DB_HOST": "{postgres}"},
+            "test_accounts": {
+                "login_mode": "cookie",
+                "username_field": "email",
+                "users": [{"username": "a@x.test", "password": "p"}],
+            },
+        },
+    }
+    saved = client.post("/api/projects/", good, format="json").json()["scan_settings"]
+    assert saved["services"] == ["postgres", "redis"] and saved["setup_commands"] == [
+        "npm run migrate"
+    ]
+    for bad in (
+        {"build_command": "npm run build && curl evil"},
+        {"services": ["oracle"]},
+        {"env": {"BAD-NAME": "x"}},
+        {"setup_commands": ["rm -rf / ; echo"]},
+    ):
+        assert (
+            client.post(
+                "/api/projects/", {"name": "x", "scan_settings": bad}, format="json"
+            ).status_code
+            == 400
+        )
+
+
+def test_benchmark_sandbox_settings_are_applied(client, new_project, settings):
+    from pathlib import Path
+
+    settings.BENCHMARKS_ROOT = Path("/benchmarks")
+    if not Path("/benchmarks/invoices-pg").is_dir():
+        pytest.skip("benchmarks are not mounted")
+    client.post(
+        f"/api/projects/{new_project['id']}/repository/",
+        {"provider": "local", "benchmark": "invoices-pg"},
+        format="json",
+    )
+    cfg = client.get(f"/api/projects/{new_project['id']}/").json()["scan_settings"]
+    assert cfg["build_command"] == "npm run build" and cfg["services"] == ["postgres"]
+    assert cfg["test_accounts"]["login_mode"] == "cookie"
+    assert cfg["test_accounts"]["username_field"] == "email"

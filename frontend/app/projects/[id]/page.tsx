@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Suspense, useState } from "react";
 
+import ScanSettingsForm from "@/components/scan-settings-form";
 import Shell from "@/components/shell";
 import { Button, Card, ErrorText, Input, Label, PageHeader, StatusBadge, timeAgo } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
@@ -163,6 +164,7 @@ function ProjectDetail({ id }: { id: string }) {
             )}
           </Card>
           {(!repo || changing) && <ConnectRepository project={project} onDone={connected} />}
+          <ScanSettingsForm key={project.id} project={project} onSaved={reload} />
         </div>
         <Card>
           <h2 className="mb-2 font-medium">Scans</h2>

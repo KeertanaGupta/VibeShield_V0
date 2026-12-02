@@ -339,3 +339,70 @@ def test_route_styles_are_normalized():
     assert normalize_route("/api/orders/{id}") == "/api/orders/:id"
     assert normalize_route("/api/orders/[orderId]/items") == "/api/orders/:orderId/items"
     assert normalize_route("/api/orders/:id") == "/api/orders/:id"
+
+
+def test_service_env_and_placeholders(scan):
+    run = SandboxRun.objects.create(scan=scan, purpose="validation")
+    env = lifecycle.app_env(
+        run, {"services": ["postgres", "redis"], "env": {"DB_HOST": "{postgres}", "SECRET": "x"}}
+    )
+    host = f"vs-sbx-{run.pk}-postgres"
+    assert env["DATABASE_URL"] == f"postgresql://vibeshield:vibeshield@{host}:5432/app"
+    assert env["REDIS_URL"] == f"redis://vs-sbx-{run.pk}-redis:6379"
+    assert env["DB_HOST"] == host and env["SECRET"] == "x"
+
+
+def test_cookie_session_login(scan, monkeypatch):
+    from sandbox.models import SandboxRun as Run
+
+    scan.project.scan_settings = {
+        "test_accounts": {
+            "login_path": "/auth/login",
+            "login_mode": "cookie",
+            "username_field": "email",
+            "users": [{"username": "alice@x.test", "password": "pw"}],
+        }
+    }
+    scan.project.save()
+    task = runtime_task(scan)
+    Run.objects.create(
+        scan=scan,
+        agent_task=task,
+        purpose="validation",
+        status="running",
+        runtime={"base_url": "http://sbx", "sessions": {}},
+    )
+    seen = []
+
+    def fake_http(base_url, method, path, headers, data):
+        seen.append((path, headers, data))
+        if path == "/auth/login":
+            assert json.loads(data) == {"email": "alice@x.test", "password": "pw"}
+            return {
+                "status": 200,
+                "headers": {},
+                "body": "{}",
+                "truncated": False,
+                "elapsed_ms": 1,
+                "set_cookies": ["connect.sid=s%3Aabc; Path=/; HttpOnly"],
+            }
+        return {
+            "status": 200,
+            "headers": {},
+            "body": "[]",
+            "truncated": False,
+            "elapsed_ms": 1,
+            "set_cookies": [],
+        }
+
+    monkeypatch.setattr(runtime, "_http", fake_http)
+    result = execute_tool(
+        "send_http_request",
+        {"path": "/api/invoices", "as_user": "alice@x.test"},
+        caller="validation",
+        agent_task=task,
+    )
+    assert result.ok
+    assert seen[-1][1]["cookie"] == "connect.sid=s%3Aabc"
+    assert result.output["request"]["headers"]["cookie"] == "<session of alice@x.test>"
+    assert "set_cookies" not in result.output["response"]

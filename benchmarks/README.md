@@ -9,6 +9,7 @@
 | [`orders-idor`](orders-idor/) | Express, in-memory | IDOR on `GET /api/orders/:id` (CWE-639) · hardcoded secret (CWE-798) · lodash 4.17.15 (CWE-1321) |
 | [`notes-sqli`](notes-sqli/) | Express, `node:sqlite` | SQL injection in search (CWE-89) · forgeable session tokens (CWE-287) |
 | [`admin-portal`](admin-portal/) | Express, in-memory | missing admin authorization (CWE-862) · committed SMTP password (CWE-798) |
+| [`invoices-pg`](invoices-pg/) | TypeScript + PostgreSQL + cookie sessions | IDOR on `GET /api/invoices/:id` (CWE-639) · hardcoded session secret (CWE-798) |
 
 Totals so far: 3 apps, 7 vulnerabilities, covering all five categories:
 - broken access control: 2

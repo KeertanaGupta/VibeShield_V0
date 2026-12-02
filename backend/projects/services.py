@@ -73,10 +73,9 @@ def connect_github_repository(project: Project, user, repository: str) -> Reposi
 
 
 def _apply_benchmark_test_accounts(project: Project, benchmark: str) -> None:
-    """Benchmarks document their seeded TEST users (README); configure them for validation.
-
-    Only the users and the login endpoint are read from ground_truth.json — never the
-    vulnerabilities — so the benchmark stays a fair test.
+    """Benchmarks document their seeded TEST users and how to run them (README); configure
+    them for validation. Only `test_users`, `login` and `sandbox` are read from
+    ground_truth.json — never the vulnerabilities — so the benchmark stays a fair test.
     """
     import json
 
@@ -86,8 +85,23 @@ def _apply_benchmark_test_accounts(project: Project, benchmark: str) -> None:
     truth = json.loads(truth_path.read_text(encoding="utf-8"))
     login = truth.get("login", {})
     current = clean_scan_settings(project.scan_settings)
+    for key in (
+        "build_command",
+        "start_command",
+        "setup_commands",
+        "services",
+        "env",
+        "app_port",
+        "health_path",
+    ):
+        if key in truth.get("sandbox", {}):
+            current[key] = truth["sandbox"][key]
     current["test_accounts"] = {
         "login_path": login.get("path", "/api/login"),
+        "login_mode": login.get("mode", "token"),
+        "login_format": login.get("format", "json"),
+        "username_field": login.get("username_field", "username"),
+        "password_field": login.get("password_field", "password"),
         "token_field": login.get("token_field", "token"),
         "scheme": login.get("scheme", "Bearer"),
         "users": [

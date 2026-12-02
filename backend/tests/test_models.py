@@ -17,7 +17,7 @@ EXPECTED_MODELS = {
     "projects": {"User", "Project", "Repository"},
     "scans": {"Scan", "CodeChunk"},
     "agents": {"Agent", "AgentTask", "AgentRun", "StateTransition"},
-    "findings": {"Finding", "Evidence"},
+    "findings": {"Finding", "Evidence", "SecurityRule"},
     "tools": {"Tool", "ToolExecution"},
     "sandbox": {"SandboxRun"},
     "remediation": {"Patch", "TestRun", "Approval"},
@@ -30,7 +30,7 @@ def test_all_18_models_exist_in_their_apps():
     for app_label, names in EXPECTED_MODELS.items():
         actual = {m.__name__ for m in apps.get_app_config(app_label).get_models()}
         assert actual == names, app_label
-    assert sum(len(n) for n in EXPECTED_MODELS.values()) == 18
+    assert sum(len(n) for n in EXPECTED_MODELS.values()) == 19
 
 
 @pytest.fixture

@@ -152,31 +152,185 @@ def _http_ready(url: str) -> bool:
         return False
 
 
-def start(
-    run: SandboxRun, workspace: Path, *, start_command: str, port: int, health_path: str
-) -> SandboxRun:
-    """Build and start the app for `run`; on any failure everything is destroyed."""
+# Helper services an app may need (D-038): official images, fixed test credentials, reachable
+# only on the internal run network under a per-run hostname.
+SERVICE_SPECS: dict[str, dict] = {
+    "postgres": {
+        "image": "postgres:17-alpine",
+        "port": 5432,
+        "env": {
+            "POSTGRES_USER": "vibeshield",
+            "POSTGRES_PASSWORD": "vibeshield",
+            "POSTGRES_DB": "app",
+        },
+    },
+    "mysql": {
+        "image": "mysql:8.4",
+        "port": 3306,
+        "env": {
+            "MYSQL_ROOT_PASSWORD": "vibeshield",
+            "MYSQL_DATABASE": "app",
+            "MYSQL_USER": "vibeshield",
+            "MYSQL_PASSWORD": "vibeshield",
+        },
+    },
+    "mongo": {"image": "mongo:8", "port": 27017, "env": {}},
+    "redis": {"image": "redis:7-alpine", "port": 6379, "env": {}},
+}
+# Database images need these to initialise their data directory; still no privileges.
+SERVICE_CAPS = ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"]
+
+
+def service_host(run: SandboxRun, service: str) -> str:
+    return f"vs-sbx-{run.pk}-{service}"
+
+
+def service_env(run: SandboxRun, services: list[str]) -> dict[str, str]:
+    """Connection settings the app gets for each helper service (user env can override)."""
+    env: dict[str, str] = {}
+    for service in services:
+        host = service_host(run, service)
+        if service == "postgres":
+            url = f"postgresql://vibeshield:vibeshield@{host}:5432/app"
+            env.setdefault("DATABASE_URL", url)
+            env.update(
+                {
+                    "POSTGRES_URL": url,
+                    "PGHOST": host,
+                    "PGPORT": "5432",
+                    "PGUSER": "vibeshield",
+                    "PGPASSWORD": "vibeshield",
+                    "PGDATABASE": "app",
+                }
+            )
+        elif service == "mysql":
+            url = f"mysql://vibeshield:vibeshield@{host}:3306/app"
+            env.setdefault("DATABASE_URL", url)
+            env.update({"MYSQL_URL": url, "MYSQL_HOST": host})
+        elif service == "mongo":
+            env.update(
+                {
+                    "MONGODB_URI": f"mongodb://{host}:27017/app",
+                    "MONGO_URL": f"mongodb://{host}:27017/app",
+                }
+            )
+        elif service == "redis":
+            env.update({"REDIS_URL": f"redis://{host}:6379"})
+    return env
+
+
+def app_env(run: SandboxRun, config: dict) -> dict[str, str]:
+    """Environment for build/setup/app containers: services + the owner's test values.
+
+    `{postgres}`, `{mysql}`, `{mongo}`, `{redis}` in a value become that service's hostname.
+    """
+    env = service_env(run, config.get("services", []))
+    hosts = {f"{{{name}}}": service_host(run, name) for name in SERVICE_SPECS}
+    for key, value in (config.get("env") or {}).items():
+        for token, host in hosts.items():
+            value = value.replace(token, host)
+        env[key] = value
+    return env
+
+
+def _tcp_ready(host: str, port: int) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def _start_services(client, run: SandboxRun, services: list[str]) -> None:
+    import docker
+
+    for service in services:
+        spec_def = SERVICE_SPECS[service]
+        try:
+            client.images.get(spec_def["image"])
+        except docker.errors.ImageNotFound:
+            client.images.pull(spec_def["image"])
+        spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase=f"service-{service}")
+        spec.pop("user")  # official images drop privileges themselves
+        spec["cap_add"] = SERVICE_CAPS
+        spec["environment"] = dict(spec_def["env"])
+        host = service_host(run, service)
+        container = client.containers.create(spec_def["image"], name=host, hostname=host, **spec)
+        run.container_ids = [*run.container_ids, container.id]
+        run.save(update_fields=["container_ids"])
+        container.start()
+    deadline = time.monotonic() + settings.SANDBOX_HEALTH_TIMEOUT
+    for service in services:
+        host, port = service_host(run, service), SERVICE_SPECS[service]["port"]
+        while not _tcp_ready(host, port):
+            if time.monotonic() > deadline:
+                raise SandboxError(f"{service} did not become ready in time")
+            time.sleep(1)
+    if services:
+        time.sleep(2)  # let the databases finish accepting connections
+
+
+def _run_setup(client, run: SandboxRun, snapshot_id: str, config: dict, env: dict) -> None:
+    for index, command in enumerate(config.get("setup_commands") or []):
+        spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase=f"setup-{index}")
+        spec["environment"] = {**spec["environment"], **env}
+        container = client.containers.create(
+            snapshot_id,
+            command=shlex.split(command),
+            name=f"vs-sbx-{run.pk}-setup-{index}",
+            **spec,
+        )
+        try:
+            container.start()
+            try:
+                code = container.wait(timeout=300)["StatusCode"]
+            except Exception as exc:
+                raise SandboxError(f"setup command timed out: {command}") from exc
+            if code != 0:
+                raise SandboxError(
+                    f"setup command failed ({code}): {command}\n{_logs(container, 40)}"
+                )
+        finally:
+            container.remove(force=True)
+
+
+def start(run: SandboxRun, workspace: Path, *, config: dict) -> SandboxRun:
+    """Build and start the app for `run` (D-007, D-015, D-038); on failure destroy everything.
+
+    `config` is the project's normalized scan settings (start/build/setup commands, services,
+    env, port, health path).
+    """
     client = docker_client()
+    port, health_path = config["app_port"], config["health_path"]
     run.status = SandboxStatus.BUILDING
     run.started_at = timezone.now()
     run.limits = _limits()
     run.image = settings.SANDBOX_BASE_IMAGE
     run.network = settings.SANDBOX_RUN_NETWORK
     run.workspace_ref = str(workspace)
+    run.container_ids = []
     run.save()
     try:
         _ensure_networks(client)
         _ensure_image(client)
+        env = app_env(run, config)
         has_lock = (workspace / "package-lock.json").is_file()
         flags = "--no-audit --no-fund --loglevel=error"
         # A patch may change package.json (dependency fix): `npm ci` then refuses the stale
         # lockfile and `npm install` regenerates it (copied back below for the diff).
         install = f"npm ci {flags} || npm install {flags}" if has_lock else f"npm install {flags}"
+        script = f"({install})"
+        if config.get("build_command"):
+            script += f" && {sandbox_command(config['build_command'])}"
+        build_spec = _spec(run, network=settings.SANDBOX_BUILD_NETWORK, phase="build")
+        build_spec["environment"] = {**build_spec["environment"], **env}
         build = client.containers.create(
             settings.SANDBOX_BASE_IMAGE,
-            command=["sh", "-c", install],
+            command=["sh", "-c", script],
             name=f"vs-sbx-{run.pk}-build",
-            **_spec(run, network=settings.SANDBOX_BUILD_NETWORK, phase="build"),
+            **build_spec,
         )
         run.container_ids = [build.id]
         run.save(update_fields=["container_ids"])
@@ -185,9 +339,9 @@ def start(
         try:
             exit_code = build.wait(timeout=settings.SANDBOX_BUILD_TIMEOUT)["StatusCode"]
         except Exception as exc:
-            raise SandboxError(f"dependency install timed out: {exc}") from exc
+            raise SandboxError(f"dependency install/build timed out: {exc}") from exc
         if exit_code != 0:
-            raise SandboxError(f"dependency install failed ({exit_code}):\n{_logs(build, 40)}")
+            raise SandboxError(f"install/build failed ({exit_code}):\n{_logs(build, 40)}")
         if run.patch_id:
             _copy_back_lockfile(build, workspace)
         snapshot = build.commit(
@@ -196,14 +350,23 @@ def start(
             conf={"Labels": {LABEL: "true", "vibeshield.sandbox_run": str(run.pk)}},
         )
         build.remove(force=True)
+        run.container_ids = []
+        run.save(update_fields=["container_ids"])
+
+        _start_services(client, run, config.get("services") or [])
+        _run_setup(client, run, snapshot.id, config, env)
 
         name = f"vs-sbx-{run.pk}"
         spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase="run")
-        spec["environment"] = {**spec["environment"], "PORT": str(port), "HOST": "0.0.0.0"}
+        spec["environment"] = {**spec["environment"], **env, "PORT": str(port), "HOST": "0.0.0.0"}
         app = client.containers.create(
-            snapshot.id, command=shlex.split(start_command), name=name, hostname=name, **spec
+            snapshot.id,
+            command=shlex.split(sandbox_command(config["start_command"])),
+            name=name,
+            hostname=name,
+            **spec,
         )
-        run.container_ids = [app.id]
+        run.container_ids = [*run.container_ids, app.id]
         run.image = f"vibeshield-sbx:run-{run.pk}"
         run.status = SandboxStatus.RUNNING
         base_url = f"http://{name}:{port}"
@@ -214,6 +377,8 @@ def start(
             "health_path": health_path,
             "sessions": {},
             "snapshot": snapshot.id,
+            "env": env,
+            "services": config.get("services") or [],
         }
         run.save()
         app.start()
@@ -257,7 +422,12 @@ def run_command(run: SandboxRun, argv: list[str], *, timeout: int, label: str) -
     if not snapshot:
         raise SandboxError("sandbox has no snapshot to run commands from")
     spec = _spec(run, network=settings.SANDBOX_RUN_NETWORK, phase=label)
-    spec["environment"] = {**spec["environment"], "CI": "true", "NODE_ENV": "test"}
+    spec["environment"] = {
+        **spec["environment"],
+        **((run.runtime or {}).get("env") or {}),
+        "CI": "true",
+        "NODE_ENV": "test",
+    }
     container = client.containers.create(
         snapshot, command=argv, name=f"vs-sbx-{run.pk}-{label}", **spec
     )
@@ -291,7 +461,7 @@ def destroy(run: SandboxRun) -> SandboxRun:
         ):
             if not run.logs_excerpt:
                 run.logs_excerpt = _logs(container, 100)[-5000:]
-            container.remove(force=True)
+            container.remove(force=True, v=True)
         for image in client.images.list(filters={"label": f"vibeshield.sandbox_run={run.pk}"}):
             client.images.remove(image.id, force=True)
     except Exception as exc:  # recorded; the reaper retries by label
@@ -310,7 +480,7 @@ def reap_orphans() -> int:
     client = docker_client()
     removed = 0
     for container in client.containers.list(all=True, filters={"label": f"{LABEL}=true"}):
-        container.remove(force=True)
+        container.remove(force=True, v=True)
         removed += 1
     for image in client.images.list(filters={"label": f"{LABEL}=true"}):
         client.images.remove(image.id, force=True)

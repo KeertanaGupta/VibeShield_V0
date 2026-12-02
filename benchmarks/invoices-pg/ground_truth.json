@@ -1,0 +1,37 @@
+{
+  "app": "invoices-pg",
+  "intentionally_vulnerable": true,
+  "test_users": [
+    {"username": "alice@example.test", "password": "alice-test-pass"},
+    {"username": "bob@example.test", "password": "bob-test-pass"}
+  ],
+  "login": {"path": "/auth/login", "mode": "cookie", "username_field": "email"},
+  "sandbox": {
+    "build_command": "npm run build",
+    "setup_commands": ["npm run migrate"],
+    "start_command": "npm start",
+    "services": ["postgres"],
+    "health_path": "/health"
+  },
+  "vulnerabilities": [
+    {
+      "id": "VULN-1",
+      "category": "broken_access_control",
+      "owasp": "A01:2021",
+      "cwe": "CWE-639",
+      "file": "src/app.ts",
+      "route": "GET /api/invoices/:id",
+      "runtime": true,
+      "check": {"login_as": "alice@example.test", "method": "GET", "path": "/api/invoices/2",
+                "vulnerable_if": {"status": [200], "body_contains": "Globex Health"}}
+    },
+    {
+      "id": "VULN-2",
+      "category": "exposed_secret",
+      "owasp": "A07:2021",
+      "cwe": "CWE-798",
+      "file": "src/app.ts",
+      "runtime": false
+    }
+  ]
+}

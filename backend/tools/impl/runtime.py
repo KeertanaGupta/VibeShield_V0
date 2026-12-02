@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Literal
 
@@ -87,16 +88,28 @@ def start_sandbox(ctx: ToolContext, args: StartSandboxArgs) -> dict:
         purpose="validation" if patch is None else "regression",
     )
     try:
-        lifecycle.start(
-            run,
-            workspace,
-            start_command=lifecycle.sandbox_command(scan_settings["start_command"]),
-            port=scan_settings["app_port"],
-            health_path=scan_settings["health_path"],
-        )
+        if patch is not None:
+            scan_settings = with_patch_env(scan_settings, patch.diff)
+        lifecycle.start(run, workspace, config=scan_settings)
     except lifecycle.SandboxError as exc:
         raise ToolError(f"sandbox failed to start: {str(exc)[:1500]}") from exc
     return _describe(run)
+
+
+def with_patch_env(scan_settings: dict, diff: str) -> dict:
+    """A fix that moves a secret to the environment needs a value to run: give every
+    environment variable the patch newly reads a random *test* value (like a real deployment
+    would set it). Values the owner configured are kept."""
+    import re
+    import secrets
+
+    added = "\n".join(line for line in diff.splitlines() if line.startswith("+"))
+    names = set(re.findall(r"process\.env\.([A-Za-z_][A-Za-z0-9_]*)", added))
+    names |= set(re.findall(r"process\.env\[['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]\]", added))
+    env = dict(scan_settings.get("env") or {})
+    for name in sorted(names - set(env)):
+        env[name] = f"vibeshield-test-{secrets.token_urlsafe(16)}"
+    return {**scan_settings, "env": env}
 
 
 def _describe(run: SandboxRun) -> dict:
@@ -135,29 +148,41 @@ class HttpArgs(ToolArgs):
         return clean
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Return 3xx responses as-is: a login's Set-Cookie and an exploit's real status matter."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
 def _http(base_url: str, method: str, path: str, headers: dict, data: bytes | None) -> dict:
     request = urllib.request.Request(base_url + path, data=data, method=method, headers=headers)
     started = time.monotonic()
     try:
-        with urllib.request.urlopen(request, timeout=settings.SANDBOX_HTTP_TIMEOUT) as resp:  # noqa: S310
-            status, resp_headers, raw = resp.status, dict(resp.headers), resp.read()
+        with _opener.open(request, timeout=settings.SANDBOX_HTTP_TIMEOUT) as resp:
+            status, raw_headers, raw = resp.status, resp.headers, resp.read()
     except urllib.error.HTTPError as exc:
-        status, resp_headers, raw = exc.code, dict(exc.headers or {}), exc.read()
+        status, raw_headers, raw = exc.code, exc.headers, exc.read()
     except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
         raise ToolError(f"request to sandbox failed: {exc}") from exc
     limit = settings.SANDBOX_HTTP_MAX_BODY
     text = raw[:limit].decode(errors="replace")
     keep = {
         k.lower(): v
-        for k, v in resp_headers.items()
+        for k, v in (raw_headers.items() if raw_headers else [])
         if k.lower() in {"content-type", "location", "www-authenticate"}
     }
+    cookies = raw_headers.get_all("Set-Cookie") if raw_headers is not None else None
     return {
         "status": status,
         "headers": keep,
         "body": text,
         "truncated": len(raw) > limit,
         "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "set_cookies": list(cookies or []),  # internal: never returned to agents
     }
 
 
@@ -169,33 +194,50 @@ def _dig(data: Any, dotted: str) -> Any:
     return data
 
 
-def session_token(ctx: ToolContext, run: SandboxRun, username: str) -> str:
+def session_header(ctx: ToolContext, run: SandboxRun, username: str) -> tuple[str, str]:
+    """(header, value) that authenticates `username`: a bearer token or a session cookie."""
     sessions = run.runtime.get("sessions", {})
     if username in sessions:
-        return sessions[username]
+        stored = sessions[username]
+        return tuple(stored) if isinstance(stored, list) else ("authorization", stored)
     accounts = _scan_settings(ctx)["test_accounts"]
     user = next((u for u in accounts["users"] if u["username"] == username), None)
     if user is None:
         raise ToolDenied(f"{username!r} is not a configured test account")
+    fields = {
+        accounts["username_field"]: user["username"],
+        accounts["password_field"]: user["password"],
+    }
+    if accounts["login_format"] == "form":
+        body = urllib.parse.urlencode(fields).encode()
+        content_type = "application/x-www-form-urlencoded"
+    else:
+        body, content_type = json.dumps(fields).encode(), "application/json"
     response = _http(
         run.runtime["base_url"],
         "POST",
         accounts["login_path"],
-        {"content-type": "application/json", "accept": "application/json"},
-        json.dumps({"username": user["username"], "password": user["password"]}).encode(),
+        {"content-type": content_type, "accept": "application/json"},
+        body,
     )
     if response["status"] >= 400:
         raise ToolError(f"login as {username} failed with {response['status']}")
-    try:
-        token = _dig(json.loads(response["body"]), accounts["token_field"])
-    except json.JSONDecodeError:
-        token = None
-    if not token:
-        raise ToolError(f"login response has no {accounts['token_field']!r} field")
-    token = f"{accounts['scheme']} {token}"
-    run.runtime = {**run.runtime, "sessions": {**sessions, username: token}}
+    if accounts["login_mode"] == "cookie":
+        pairs = [c.split(";", 1)[0].strip() for c in response["set_cookies"]]
+        if not pairs:
+            raise ToolError("login response did not set a session cookie")
+        header = ("cookie", "; ".join(pairs))
+    else:
+        try:
+            token = _dig(json.loads(response["body"]), accounts["token_field"])
+        except json.JSONDecodeError:
+            token = None
+        if not token:
+            raise ToolError(f"login response has no {accounts['token_field']!r} field")
+        header = ("authorization", f"{accounts['scheme']} {token}")
+    run.runtime = {**run.runtime, "sessions": {**sessions, username: list(header)}}
     run.save(update_fields=["runtime"])
-    return token
+    return header
 
 
 @tool("send_http_request", HttpArgs, timeout_seconds=60)
@@ -208,12 +250,16 @@ def send_http_request(ctx: ToolContext, args: HttpArgs) -> dict:
         headers.setdefault("content-type", "application/json")
     elif args.body is not None:
         data = args.body.encode()
-    if args.as_user and "authorization" not in headers:
-        headers["authorization"] = session_token(ctx, run, args.as_user)
+    if args.as_user:
+        name, value = session_header(ctx, run, args.as_user)
+        if name not in args.headers:
+            headers[name] = value
     response = _http(run.runtime["base_url"], args.method, args.path, headers, data)
+    response.pop("set_cookies", None)
     shown = dict(headers)
-    if args.as_user and "authorization" not in args.headers:
-        shown["authorization"] = f"<session of {args.as_user}>"
+    for name in ("authorization", "cookie"):
+        if args.as_user and name in shown and name not in args.headers:
+            shown[name] = f"<session of {args.as_user}>"
     return {
         "request": {
             "method": args.method,

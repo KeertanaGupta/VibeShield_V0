@@ -24,6 +24,15 @@ def _indent(line: str) -> str:
 # --- broken access control --------------------------------------------------------------------
 
 NOT_FOUND = re.compile(r"^\s*if \(!(\w+)\) return res\.status\(404\)[^\n]*$")
+CURRENT_USER = re.compile(
+    r"\breq\.(?:user\.id|session\.userId|session\.user_id|session\.user\.id|userId|auth\.userId)\b"
+)
+
+
+def _current_user_expression(text: str) -> str:
+    """How this codebase refers to the logged-in user's id (req.user.id, req.session.userId…)."""
+    found = Counter(CURRENT_USER.findall(text))
+    return found.most_common(1)[0][0] if found else "req.user.id"
 
 
 def fix_object_level(finding, workspace: Path) -> dict | None:
@@ -37,11 +46,16 @@ def fix_object_level(finding, workspace: Path) -> dict | None:
         if not match or index == 0:
             continue
         record = match.group(1)
-        fields = Counter(re.findall(r"\.(userId|user_id|ownerId|owner_id)\b", text))
+        current_user = _current_user_expression(text)
+        # owner column/field names used for records (ignore the req.* user expressions)
+        records_text = CURRENT_USER.sub("", text)
+        owners = Counter(re.findall(r"\b(owner_id|ownerId)\b", records_text))
+        users = Counter(re.findall(r"\b(user_id|userId)\b", records_text))
+        fields = owners or users  # an explicit owner column wins over generic user ids
         owner_field = fields.most_common(1)[0][0] if fields else "userId"
         block = "\n".join(lines[index - 1 : index + 1])
         check = (
-            f"{_indent(lines[index])}if ({record}.{owner_field} !== req.user.id) "
+            f"{_indent(lines[index])}if ({record}.{owner_field} !== {current_user}) "
             'return res.status(403).json({ error: "forbidden" });'
         )
         return {
@@ -162,6 +176,9 @@ def _env_name(key: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", key).upper().replace("-", "_")
 
 
+GENERIC_KEYS = {"secret", "password", "passwd", "key", "token", "apikey", "api_key"}
+
+
 def fix_secret(finding, workspace: Path) -> dict | None:
     text = _read(workspace, finding.file_path)
     if text is None or not finding.start_line:
@@ -172,6 +189,13 @@ def fix_secret(finding, workspace: Path) -> dict | None:
         return None
     key, quote, _secret = match.groups()
     env = _env_name(key)
+    if key.lower() in GENERIC_KEYS:
+        # `session({ secret: ... })` -> SESSION_SECRET rather than a bare SECRET
+        nearby = text.splitlines()[max(0, finding.start_line - 4) : finding.start_line]
+        before = "\n".join(nearby)
+        call = re.findall(r"(\w+)\(\s*\{", before)
+        if call:
+            env = f"{_env_name(call[-1])}_{env}"
     if finding.file_path.endswith(".json"):
         fixed = line.replace(f"{quote}{match.group(3)}{quote}", '""', 1)
         edits = [{"path": finding.file_path, "find": line, "replace": fixed}]
@@ -188,7 +212,9 @@ def fix_secret(finding, workspace: Path) -> dict | None:
             f"the {env} environment variable and rotate the leaked value."
         )
     else:
-        fixed = line.replace(f"{quote}{match.group(3)}{quote}", f"process.env.{env}", 1)
+        typescript = finding.file_path.endswith((".ts", ".tsx", ".mts", ".cts"))
+        lookup = f"process.env.{env}" + ("!" if typescript else "")
+        fixed = line.replace(f"{quote}{match.group(3)}{quote}", lookup, 1)
         edits = [{"path": finding.file_path, "find": line, "replace": fixed}]
         rationale = (
             f"Read {key} from the {env} environment variable instead of hardcoding it; "

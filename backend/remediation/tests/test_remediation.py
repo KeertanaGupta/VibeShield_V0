@@ -339,3 +339,35 @@ def test_patch_that_does_not_block_the_exploit_is_not_fixed(
     assert (
         verdict.output["fixed"] is False and "the exploit still works" in verdict.output["reasons"]
     )
+
+
+def test_heuristic_ownership_check_for_session_apps(scan, finding):
+    root = bench_copy(scan, "invoices-pg")
+    text = (root / "src" / "app.ts").read_text()
+    line = next(n for n, row in enumerate(text.splitlines(), 1) if '"/api/invoices/:id"' in row)
+    finding.file_path, finding.start_line, finding.route = "src/app.ts", line, "/api/invoices/:id"
+    apply(root, heuristic_fixes.suggest(finding, root))
+    assert (
+        "if (invoice.owner_id !== req.session.userId) return res.status(403)"
+        in (root / "src" / "app.ts").read_text()
+    )
+
+
+def test_heuristic_secret_fix_for_typescript_session(scan, finding):
+    root = bench_copy(scan, "invoices-pg")
+    text = (root / "src" / "app.ts").read_text()
+    line = next(n for n, row in enumerate(text.splitlines(), 1) if "secret:" in row)
+    finding.category, finding.file_path, finding.start_line = "exposed_secret", "src/app.ts", line
+    apply(root, heuristic_fixes.suggest(finding, root))
+    assert "secret: process.env.SESSION_SECRET!," in (root / "src" / "app.ts").read_text()
+
+
+def test_patched_sandbox_gets_test_values_for_new_env_vars():
+    from tools.impl.runtime import with_patch_env
+
+    diff = (
+        "+    secret: process.env.SESSION_SECRET!,\n-    old\n+ const k = process.env['API_KEY'];\n"
+    )
+    cfg = with_patch_env({"env": {"API_KEY": "owner-value"}}, diff)
+    assert cfg["env"]["API_KEY"] == "owner-value"
+    assert cfg["env"]["SESSION_SECRET"].startswith("vibeshield-test-")
