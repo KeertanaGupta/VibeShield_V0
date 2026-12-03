@@ -1,0 +1,31 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontName Consolas
+skinparam defaultFontSize 12
+
+actor Developer
+rectangle "1. Read Confirmed Finding" as A
+rectangle "2. Build Fix Context" as B
+rectangle "3. Generate Patch\n(Built-in Fixer / LLM)" as C
+rectangle "LLM Gateway\n(optional)" as LLM
+rectangle "4. Run Patched App\nin Docker Sandbox" as D
+rectangle "5. Run Tests +\nReplay Exploit" as E
+rectangle "6. Record Verification" as F
+database "PostgreSQL" as DB
+rectangle "7. Show Fix for Review" as G
+
+Developer -[norank]-> A : Scan Request
+A --> B
+B --> C
+C -right-> LLM
+LLM -[norank]-> C
+C --> D
+D --> E
+E --> F
+F -right-> DB
+F --> G : Verified
+F -[norank]-> B : Failed (retry)
+G -[norank]-> Developer
+@enduml

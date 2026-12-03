@@ -1,0 +1,43 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontSize 12
+
+package "Frontend (Next.js)" {
+  [Dashboard UI] as UI
+  [Project & Repo Setup] as SETUP
+  [Scan Monitor] as MON
+  [Finding Review] as REV
+}
+
+package "Backend (Django)" {
+  [REST API] as API
+  [Authentication Service] as AUTH
+  [Orchestrator] as ORCH
+  [Agent Runtime] as AGR
+  [Tool Executor] as TE
+  [Report Generator] as RPT
+}
+
+database "PostgreSQL\n+ pgvector" as DB
+queue "Redis" as RQ
+[Docker Sandbox] as SB
+[GitHub API] as GH
+[LLM Gateway] as LLM
+
+UI --> API
+SETUP --> API
+MON --> API
+REV --> API
+API --> AUTH
+API --> ORCH
+API --> RPT
+ORCH --> RQ
+RQ --> AGR
+AGR --> TE
+ORCH --> DB
+TE --> SB
+TE --> GH
+TE --> LLM
+@enduml

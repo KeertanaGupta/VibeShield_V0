@@ -1,0 +1,39 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontSize 12
+
+node "User Device" {
+  [Web Browser] as BR
+}
+node "Web Server" {
+  [Next.js Frontend\n(port 3000)] as FE
+}
+node "Application Server" {
+  [Django Backend\n(port 8000)] as BE
+  [Celery Workers] as WK
+}
+node "Database Server" {
+  database "PostgreSQL 17\n+ pgvector" as DB
+  queue "Redis 7" as RQ
+}
+node "Sandbox Host" {
+  [Docker Engine\n(via socket-proxy)] as DK
+}
+node "Cloud APIs" {
+  [GitHub API] as GH
+  [OSV API] as OSV
+  [LLM API\n(optional)] as LLM
+}
+
+BR --> FE
+FE --> BE
+BE --> DB
+BE --> RQ
+RQ --> WK
+WK --> DK
+WK --> GH
+WK --> OSV
+WK ..> LLM
+@enduml

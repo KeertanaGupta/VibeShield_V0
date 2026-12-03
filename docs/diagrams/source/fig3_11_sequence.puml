@@ -1,0 +1,36 @@
+@startuml
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontSize 12
+
+actor Developer
+participant "Next.js Frontend" as FE
+participant "Django Backend" as BE
+participant "Celery Agents" as AG
+participant "Docker Sandbox" as SB
+participant "GitHub API" as GH
+database "PostgreSQL" as DB
+
+Developer -> FE : Start Scan
+FE -> BE : POST /api/scans/
+BE -> DB : Create Scan + Tasks
+BE -> AG : Queue Agent Tasks
+AG -> GH : Clone Repository
+AG -> AG : Map App + Run Scanners
+AG -> SB : Replay Exploit
+SB --> AG : Exploit Result
+AG -> SB : Test Patched App
+SB --> AG : Tests + Replay Passed
+AG -> DB : Store Findings + Patch
+FE -> BE : Poll Scan Status
+BE --> FE : Findings + Proof
+FE --> Developer : Show Verified Fix
+Developer -> FE : Approve Fix
+FE -> BE : POST /review/
+BE -> AG : Queue Pull Request Task
+AG -> GH : Push Branch + Open PR
+GH --> AG : PR URL
+AG -> DB : Store Pull Request
+BE --> FE : PR Link
+FE --> Developer : Display PR Link
+@enduml

@@ -1,0 +1,42 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontSize 12
+
+node "Client Browser" {
+  [Next.js Frontend\n(TypeScript + Tailwind)] as FE
+}
+node "Backend Server" {
+  [Django REST API] as API
+  [Orchestrator +\nState Machine] as ORCH
+}
+node "Worker Layer" {
+  [Celery Agents\n(6 AI Agents)] as AG
+  [Tool Executor] as TE
+}
+node "Message Broker" {
+  queue "Redis" as RQ
+}
+node "Database" {
+  database "PostgreSQL\n+ pgvector" as DB
+}
+node "Execution & External Services" {
+  [Docker Sandbox] as SB
+  [Semgrep / Gitleaks /\nOSV-Scanner] as SC
+  [GitHub REST API] as GH
+  [LLM Gateway\n(optional)] as LLM
+}
+
+FE --> API
+API --> ORCH
+ORCH --> RQ
+RQ --> AG
+AG --> TE
+ORCH --> DB
+AG --> DB
+TE --> SB
+TE --> SC
+TE --> GH
+TE --> LLM
+@enduml

@@ -1,0 +1,44 @@
+@startuml
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontName Consolas
+skinparam defaultFontSize 12
+title VibeShield System Flow Diagram
+start
+:Developer Uses VibeShield;
+:Frontend Connects
+GitHub Repository;
+:Backend API Verifies
+Ownership & Starts Scan;
+:Orchestrator Creates Agent Tasks
+(Redis + Celery Queues);
+:Application Mapper
+(Frameworks + Routes + Dependencies);
+:Security Analyzer
+(Semgrep + Gitleaks + OSV-Scanner);
+:Investigation Agent
+Reviews Each Finding;
+if (Exploitable at Runtime?) then (Yes)
+  :Validation Agent Replays
+  Exploit in Docker Sandbox;
+else (No)
+  :Confirm from
+  Static Evidence;
+endif
+:Remediation Agent
+Generates Patch;
+:Test / Verification Agent
+(Tests + Exploit Replay);
+if (Fix Verified?) then (Yes)
+  :Developer Reviews
+  & Approves Patch;
+  :Create GitHub
+  Pull Request;
+else (No)
+  :Manual Fix Guidance
+  for Developer;
+endif
+:Dashboard Displays Findings,
+Evidence & Reports;
+stop
+@enduml

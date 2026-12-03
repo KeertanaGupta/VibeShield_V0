@@ -1,0 +1,115 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontSize 11
+title ER Diagram
+hide methods
+hide stereotypes
+
+entity "User" as user {
+  o id : int <<PK>>
+  username : string
+  email : string
+  github_username : string
+}
+entity "Project" as project {
+  o id : int <<PK>>
+  owner_id : int <<FK>>
+  name : string
+  scan_settings : json
+}
+entity "Repository" as repo {
+  o id : int <<PK>>
+  project_id : int <<FK>>
+  provider : string
+  owner / name : string
+  authorized_at : datetime
+}
+entity "Scan" as scan {
+  o id : int <<PK>>
+  project_id : int <<FK>>
+  repository_id : int <<FK>>
+  status : string
+  phase : string
+  commit_sha : string
+}
+entity "Finding" as finding {
+  o id : int <<PK>>
+  scan_id : int <<FK>>
+  category : string
+  severity : string
+  status : string
+  cwe_id : string
+}
+entity "Evidence" as evidence {
+  o id : int <<PK>>
+  finding_id : int <<FK>>
+  kind : string
+  content : json
+}
+entity "AgentTask" as task {
+  o id : int <<PK>>
+  scan_id : int <<FK>>
+  finding_id : int <<FK>>
+  type : string
+  status : string
+}
+entity "AgentRun" as run {
+  o id : int <<PK>>
+  task_id : int <<FK>>
+  llm_model : string
+  tokens : int
+}
+entity "ToolExecution" as toolexec {
+  o id : int <<PK>>
+  agent_task_id : int <<FK>>
+  tool_name : string
+  status : string
+}
+entity "SandboxRun" as sandbox {
+  o id : int <<PK>>
+  scan_id : int <<FK>>
+  patch_id : int <<FK>>
+  purpose : string
+}
+entity "Patch" as patch {
+  o id : int <<PK>>
+  finding_id : int <<FK>>
+  version : int
+  diff : text
+}
+entity "TestRun" as testrun {
+  o id : int <<PK>>
+  patch_id : int <<FK>>
+  kind : string
+  passed : bool
+}
+entity "Approval" as approval {
+  o id : int <<PK>>
+  finding_id : int <<FK>>
+  reviewer_id : int <<FK>>
+  decision : string
+}
+entity "PullRequest" as pr {
+  o id : int <<PK>>
+  approval_id : int <<FK>>
+  branch_name : string
+  url : string
+}
+
+user ||--o{ project : owns
+project ||--|| repo : has
+project ||--o{ scan : runs
+scan ||--o{ finding : detects
+scan ||--o{ task : creates
+task ||--o{ run : executes
+task ||--o{ toolexec : calls
+finding ||--o{ evidence : supported_by
+finding ||--o{ patch : fixed_by
+scan ||--o{ sandbox : uses
+patch ||--o{ testrun : tested_by
+finding ||--o{ approval : reviewed_by
+user ||--o{ approval : gives
+approval ||--o| pr : creates
+@enduml

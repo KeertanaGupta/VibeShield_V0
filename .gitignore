@@ -41,3 +41,6 @@ sandbox/workspaces/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Rendered diagram video (large binary, regenerate from docs/diagrams/source)
+docs/diagrams/*.mp4

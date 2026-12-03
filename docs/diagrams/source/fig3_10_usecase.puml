@@ -1,0 +1,42 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontSize 12
+left to right direction
+
+actor Developer
+actor "Reviewer\n(Project Owner)" as Reviewer
+
+rectangle VibeShield {
+  usecase "Sign Up / Log In" as UC1
+  usecase "Create Project" as UC2
+  usecase "Connect GitHub Repository" as UC3
+  usecase "Start Security Scan" as UC4
+  usecase "Monitor Scan Progress" as UC5
+  usecase "View Findings & Evidence" as UC6
+  usecase "Follow Manual Fix Guidance" as UC7
+  usecase "Download Report" as UC8
+  usecase "Review & Approve Fix" as UC9
+  usecase "Reject Fix" as UC10
+}
+
+usecase "Verify Repo Access" as EX1
+usecase "Run Exploit in Sandbox" as EX2
+usecase "Create Pull Request" as EX3
+
+Developer -- UC1
+Developer -- UC2
+Developer -- UC3
+Developer -- UC4
+Developer -- UC5
+Developer -- UC6
+Developer -- UC7
+Developer -- UC8
+Reviewer -- UC9
+Reviewer -- UC10
+
+UC3 --> EX1
+UC4 --> EX2
+UC9 --> EX3
+@enduml

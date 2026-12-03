@@ -1,0 +1,32 @@
+@startuml
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontSize 12
+start
+:Login to VibeShield;
+:Open Dashboard;
+:Create Project;
+:Connect GitHub Repository;
+if (Repository Access OK?) then (Yes)
+  :Start Security Scan;
+  :Agents Map, Scan & Validate;
+  :Review Findings;
+  if (Ready for Review?) then (Yes)
+    :View Proof & Patch;
+    if (Approve?) then (Yes)
+      :Create Pull Request;
+    else (No)
+      :Reject Fix;
+    endif
+  elseif (Manual Fix Needed?) then (Yes)
+    :Follow Fix Guidance;
+    :Update Code & Rescan;
+  else (Dismissed)
+    :No Action Needed;
+  endif
+  :View Results & Report;
+else (No)
+  :Show Access Error;
+endif
+stop
+@enduml

@@ -1,0 +1,37 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontSize 12
+
+actor Developer
+rectangle "1. Project & Repo\nManager" as P1
+rectangle "2. Application\nMapper" as P2
+rectangle "3. Vulnerability\nDetector" as P3
+rectangle "4. Investigation &\nSandbox Validation" as P4
+rectangle "5. Remediation &\nVerification" as P5
+rectangle "6. Review & PR\nPublisher" as P6
+
+database "PostgreSQL\n+ pgvector" as DB
+rectangle "GitHub API" as GH
+rectangle "Scanners\n(Semgrep / Gitleaks / OSV)" as SC
+rectangle "Docker Sandbox" as SB
+
+Developer --> P1 : Connect Repo
+Developer --> P6 : Approve Fix
+P1 --> GH : Check Access
+P1 --> P2 : Authorized Repo
+P2 --> P3 : App Map
+P3 --> SC : Run Scans
+P3 --> P4 : Candidate Findings
+P4 --> SB : Replay Exploit
+P4 --> P5 : Confirmed Findings
+P5 --> SB : Test Patch
+P5 --> P6 : Verified Fix
+P6 --> GH : Open Pull Request
+P2 --> DB
+P3 --> DB
+P4 --> DB
+P5 --> DB
+P6 --> DB
+@enduml

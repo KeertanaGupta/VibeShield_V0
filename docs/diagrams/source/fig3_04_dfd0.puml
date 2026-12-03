@@ -1,0 +1,24 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 200
+skinparam shadowing false
+skinparam defaultFontSize 12
+
+actor Developer
+rectangle "VibeShield System" as S
+actor "Reviewer\n(Project Owner)" as RV
+actor "GitHub API" as GH
+actor "OSV Advisory DB" as OSV
+actor "LLM Provider\n(optional)" as LLM
+
+Developer --> S : Connect Repo / Start Scan
+S --> Developer : Findings / Evidence / Reports
+RV --> S : Approve / Reject Fix
+S --> RV : Verified Patch + Proof
+S --> GH : Clone / Open Pull Request
+GH --> S : Source Code / Repo Access
+S --> OSV : Dependency List
+OSV --> S : Known Vulnerabilities
+S ..> LLM : Finding Context
+LLM ..> S : Suggested Fix
+@enduml
