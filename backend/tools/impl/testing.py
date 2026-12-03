@@ -176,7 +176,13 @@ def _run_script(ctx: ToolContext, script: str | None, label: str, app: str | Non
 
 @tool("run_unit_tests", AppArgs, timeout_seconds=360)
 def run_unit_tests(ctx: ToolContext, args: AppArgs) -> dict:
-    return _run_script(ctx, "test", "unit", args.app)
+    result = _run_script(ctx, "test", "unit", args.app)
+    if result.get("skipped"):
+        # The project has no tests of its own: run VibeShield's generated checks (D-050).
+        generated = _generated_unit_checks(ctx, args.app)
+        if generated is not None:
+            return generated
+    return result
 
 
 @tool("run_integration_tests", AppArgs, timeout_seconds=360)
@@ -191,7 +197,188 @@ def run_integration_tests(ctx: ToolContext, args: AppArgs) -> dict:
     )
     if name is None and role == "frontend" and "build" in scripts:
         name = "build"
-    return _run_script(ctx, name, "integration", args.app)
+    result = _run_script(ctx, name, "integration", args.app)
+    if result.get("skipped") and app_path == (run.runtime or {}).get("app_root", "."):
+        # No integration tests: smoke-test the running (fixed) app's routes (D-050).
+        return _generated_smoke_test(ctx, run, app_path)
+    return result
+
+
+# --- generated checks for projects without tests (D-050) --------------------------------------
+
+JS_EXT = (".js", ".cjs", ".mjs")
+TS_EXT = (".ts", ".tsx", ".mts", ".cts")
+
+
+def _changed_files(run, app_path: str) -> list[str]:
+    """Files the patch under test changed, relative to the app folder."""
+    patch = getattr(run, "patch", None)
+    prefix = "" if app_path in ("", ".") else app_path.rstrip("/") + "/"
+    files = []
+    for path in (patch.files_changed if patch else []) or []:
+        if path.startswith(prefix):
+            files.append(path[len(prefix) :])
+    return files
+
+
+def _generated_unit_checks(ctx: ToolContext, app: str | None) -> dict | None:
+    """Fast checks that need no test files: every changed file still parses / compiles, and
+    after a dependency upgrade the installed packages are still consistent."""
+    import shlex
+
+    from sandbox.lifecycle import SandboxError, run_command
+
+    run = _require_run(ctx)
+    app_path = _app_path(run, app)
+    files = _changed_files(run, app_path)
+    root = Path(run.workspace_ref) / app_path
+    python = _runtime(run, app_path) == "python"
+    checks: list[tuple[str, str]] = []  # (description, shell command)
+    if python:
+        py = [f for f in files if f.endswith(".py")]
+        if py:
+            checks.append(("Python files compile", "python -m py_compile " + shlex.join(py)))
+        if any(f.endswith((".txt", ".in", ".toml", ".cfg")) or f == "setup.py" for f in files):
+            checks.append(("Installed packages are consistent (pip check)", "pip check"))
+    else:
+        for f in [f for f in files if f.endswith(JS_EXT)][:20]:
+            checks.append((f"{f} parses", "node --check " + shlex.quote(f)))
+        for f in [f for f in files if f.endswith(".json")][:10]:
+            checks.append(
+                (
+                    f"{f} is valid JSON",
+                    "node -e "
+                    + shlex.quote(f"JSON.parse(require('fs').readFileSync({f!r},'utf8'))"),
+                )
+            )
+        ts = [f for f in files if f.endswith(TS_EXT)]
+        if ts and (root / "tsconfig.json").is_file():
+            # Only type errors in the files the fix changed count: older errors elsewhere in the
+            # project are not the fix's fault.
+            patterns = " ".join(shlex.quote(f + "(") for f in ts)
+            checks.append(
+                (
+                    "Changed TypeScript files type-check (tsc --noEmit)",
+                    "if [ -x node_modules/.bin/tsc ]; then "
+                    "out=$(node_modules/.bin/tsc --noEmit -p . 2>&1); "
+                    f"printf '%s\\n' {patterns} > /tmp/vs-ts; "
+                    "! printf '%s\\n' \"$out\" | grep -F -f /tmp/vs-ts; "
+                    "else echo 'TypeScript is not installed: skipped'; fi",
+                )
+            )
+        if "package.json" in files:
+            checks.append(
+                (
+                    "Installed packages match package.json (npm ls)",
+                    "! npm ls --depth=0 --omit=dev 2>&1 | grep -E 'missing:|invalid:|UNMET'",
+                )
+            )
+    if not checks:
+        return None
+    script = "; ".join(
+        f"echo {shlex.quote('== ' + name)}; ({command}) && echo PASS || {{ echo FAIL; fails=1; }}"
+        for name, command in checks
+    )
+    try:
+        result = run_command(
+            run,
+            ["sh", "-c", f"fails=0; {script}; exit $fails"],
+            timeout=240,
+            label="unit-generated",
+            app_path=app_path,
+        )
+    except SandboxError as exc:
+        raise ToolError(str(exc)) from exc
+    output = result["output"]
+    failed = sum(1 for line in output.splitlines() if line.strip() == "FAIL")
+    return {
+        "skipped": False,
+        "generated": True,
+        "app": app_path,
+        "command": "VibeShield checks: " + "; ".join(name for name, _ in checks),
+        "passed": result["exit_code"] == 0 and not result["timed_out"],
+        "exit_code": result["exit_code"],
+        "timed_out": result["timed_out"],
+        "summary": {"tests": len(checks), "pass": len(checks) - failed, "fail": failed},
+        "output": output[-8000:],
+        "duration_ms": result["duration_ms"],
+    }
+
+
+def _generated_smoke_test(ctx: ToolContext, run, app_path: str) -> dict:
+    """Call every mapped GET route of the running fixed app, anonymously and as a test user.
+    Fails when a route in a file the fix changed returns a server error (5xx) or the app stops
+    answering; server errors elsewhere are reported as warnings (they predate the fix)."""
+    import re as _re
+    import time as _time
+
+    from scans.models import Scan
+    from tools.impl import runtime as rt
+
+    started = _time.monotonic()
+    prefix = "" if app_path in ("", ".") else app_path.rstrip("/") + "/"
+    changed = {prefix + f for f in _changed_files(run, app_path)}
+    routes = [
+        r
+        for r in (
+            (Scan.objects.filter(pk=ctx.scan_id).values_list("app_map", flat=True).first()) or {}
+        ).get("routes", [])
+        if r.get("method") in ("GET", "ANY") and (r.get("file") or "").startswith(prefix)
+    ]
+    paths: dict[str, str] = {}
+    for route in routes:
+        path = _re.sub(r":\w+", "1", route.get("path") or "/")
+        paths.setdefault(path, route.get("file") or "")
+    paths.setdefault((run.runtime or {}).get("health_path") or "/", "")
+    users = [
+        u["username"] for u in ((run.runtime or {}).get("test_accounts") or {}).get("users", [])
+    ][:1]
+    results, broken, warnings = [], [], []
+    base = run.runtime["base_url"]
+    for path, file in list(paths.items())[:25]:
+        for user in [None, *users]:
+            headers = {"accept": "application/json"}
+            if user:
+                try:
+                    name, value = rt.session_header(ctx, run, user)
+                    headers[name] = value
+                except Exception:  # noqa: BLE001 - login problems are not the fix's fault
+                    continue
+            try:
+                status = rt._http(base, "GET", path, headers, None)["status"]
+            except Exception as exc:  # noqa: BLE001 - the app stopped answering
+                status = None
+                broken.append(f"GET {path}: no response ({str(exc)[:80]})")
+            who = user or "anonymous"
+            results.append({"path": path, "as": who, "status": status})
+            if status is not None and status >= 500:
+                line = f"GET {path} as {who} → {status}"
+                (broken if file in changed else warnings).append(line)
+    checked = len(results)
+    ok = checked - len(broken)
+    lines = [f"{r['status'] or 'no response'}  GET {r['path']}  ({r['as']})" for r in results]
+    if warnings:
+        lines.append("Warnings (server errors in files the fix did not change):")
+        lines += warnings
+    return {
+        "skipped": False,
+        "generated": True,
+        "app": app_path,
+        "command": f"VibeShield smoke test: {len(paths)} route(s), anonymous"
+        + (" + test user" if users else ""),
+        "passed": not broken,
+        "exit_code": 0 if not broken else 1,
+        "timed_out": False,
+        "summary": {
+            "tests": checked,
+            "pass": ok,
+            "fail": checked - ok,
+            "broken": broken[:10],
+            "warnings": warnings[:10],
+        },
+        "output": "\n".join(lines)[-8000:],
+        "duration_ms": int((_time.monotonic() - started) * 1000),
+    }
 
 
 def _confirmed_check(finding) -> tuple[dict | None, dict]:
@@ -221,16 +408,22 @@ def _rescan(ctx: ToolContext, finding, run) -> dict:
             "note": "the old value stays in git history — rotate it",
         }
     if finding.category == "vulnerable_dependency":
-        evidence = finding.evidence.filter(kind="scanner_output").first()
-        package = ((evidence.content if evidence else {}).get("extra") or {}).get("package")
+        from findings.dependencies import finding_entries, fixable
+
+        # Only packages that have a fixed release are expected to be gone (D-049).
+        packages = {e["package"] for e in fixable(finding_entries(finding))}
         found = security.run_dependency_scan(patched, security.NoArgs())
-        still = [f for f in found["findings"] if f["extra"].get("package") == package]
-        versions = sorted({f["extra"]["version"] for f in still})
+        still = [
+            f
+            for f in found["findings"]
+            if f["extra"].get("package") in packages and f["file"] == finding.file_path
+        ]
+        left = sorted({f"{f['extra']['package']}@{f['extra']['version']}" for f in still})
         return {
             "method": "rescan:osv-scanner",
             "vulnerable": bool(still),
-            "package": package,
-            "after": f"{package} vulnerable versions remaining: {versions or 'none'}",
+            "packages": sorted(packages),
+            "after": f"vulnerable versions remaining: {', '.join(left) or 'none'}",
         }
     if finding.source == "semgrep":
         rule = finding.evidence.filter(kind="scanner_output").first() or None

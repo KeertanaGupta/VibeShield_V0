@@ -26,12 +26,6 @@ def _route_middlewares(finding) -> list[str]:
     return []
 
 
-def _package(finding) -> tuple[str | None, str | None]:
-    evidence = finding.evidence.filter(kind="scanner_output").first()
-    extra = (evidence.content if evidence else {}).get("extra") or {}
-    return extra.get("package"), extra.get("recommended_version")
-
-
 def rules_for(finding) -> list[dict]:
     """Project-specific rules learned from one verified fix."""
     where = finding.file_path + (f":{finding.start_line}" if finding.start_line else "")
@@ -96,20 +90,28 @@ def rules_for(finding) -> list[dict]:
             }
         ]
     if category == "vulnerable_dependency":
-        package, version = _package(finding)
+        from findings.dependencies import finding_entries
+
+        entries = [e for e in finding_entries(finding) if e.get("recommended_version")]
+        if not entries:
+            return [
+                {
+                    "key": f"{category}:{cwe}",
+                    "title": "Keep dependencies on a patched version",
+                    "rule": "Do not add dependencies with known vulnerabilities.",
+                    "example": "Upgraded after osv-scanner reported known advisories.",
+                }
+            ]
         return [
             {
-                "key": f"{category}:{package or cwe}",
-                "title": f"Keep {package or 'dependencies'} on a patched version",
-                "rule": (
-                    f"Keep `{package}` at version {version} or later; do not downgrade it or "
-                    "pin a vulnerable version. Prefer the latest patch release when adding "
-                    "dependencies."
-                    if package
-                    else "Do not add dependencies with known vulnerabilities."
-                ),
+                "key": f"{category}:{e['package']}",
+                "title": f"Keep {e['package']} on a patched version",
+                "rule": f"Keep `{e['package']}` at version {e['recommended_version']} or later; do "
+                "not downgrade it or pin a vulnerable version. Prefer the latest patch release when "
+                "adding dependencies.",
                 "example": "Upgraded after osv-scanner reported known advisories.",
             }
+            for e in entries[:10]
         ]
     return []
 

@@ -34,3 +34,20 @@ class PullRequest(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"PR #{self.number or '?'} for F-{self.finding_id}"
+
+
+class GitHubCredential(TimeStampedModel):
+    """A user's own GitHub token (D-051), so every user connects and scans their own
+    repositories. Stored encrypted (Fernet); the plain token is never stored, logged or
+    returned by the API — only its last four characters are kept for display."""
+
+    user = models.OneToOneField(
+        "projects.User", on_delete=models.CASCADE, related_name="github_credential"
+    )
+    token_encrypted = models.TextField()
+    token_last4 = models.CharField(max_length=4)
+    github_login = models.CharField(max_length=100)
+    verified_at = models.DateTimeField()
+
+    def __str__(self) -> str:
+        return f"GitHub token of @{self.github_login} (…{self.token_last4})"

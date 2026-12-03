@@ -59,7 +59,9 @@ def _git(args: list[str], cwd: Path | None = None, extra_config: list[str] | Non
 
 
 def _clone_github(repository, dest: Path) -> None:
-    header = auth_header_for_git()
+    from integrations.credentials import token_for_user
+
+    header = auth_header_for_git(token_for_user(repository.project.owner))
     _git(
         [
             "clone",

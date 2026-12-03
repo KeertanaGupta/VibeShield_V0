@@ -153,7 +153,7 @@ def github_repo(scan, fixed_finding, monkeypatch, settings):
     subprocess.run(["git", "init", "-q", str(workspace)], check=True)
     (workspace / "app.js").write_text("fixed\n")
     pushes = []
-    monkeypatch.setattr(github_tools, "push_branch", lambda ws, branch: pushes.append(branch))
+    monkeypatch.setattr(github_tools, "push_branch", lambda ws, branch, **kw: pushes.append(branch))
     FakeGitHub.created = []
     github_module.set_client_factory(FakeGitHub)
     yield pushes

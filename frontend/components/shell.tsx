@@ -7,12 +7,13 @@ import type { ReactNode } from "react";
 import { api } from "@/lib/api";
 import { useRequireUser } from "@/lib/hooks";
 import type { User } from "@/lib/types";
-import { Bug, Grid, Logout, Radar, Shield } from "./icons";
+import { Bug, Grid, Logout, Radar, Settings, Shield } from "./icons";
 
 const NAV = [
   { href: "/projects/", label: "Overview", icon: Grid, match: ["/projects"] },
   { href: "/scans/", label: "Scans", icon: Radar, match: ["/scans"] },
   { href: "/findings/", label: "Findings", icon: Bug, match: ["/findings"] },
+  { href: "/settings/", label: "Settings", icon: Settings, match: ["/settings"] },
 ];
 
 function Brand() {

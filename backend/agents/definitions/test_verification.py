@@ -46,6 +46,7 @@ def _record_test_run(task, patch, sandbox_run, kind, result) -> None:
             "reason",
             "vulnerable",
             "exit_code",
+            "generated",
         )
         if k in output
     }

@@ -227,16 +227,18 @@ def fix_secret(finding, workspace: Path) -> dict | None:
 
 
 def fix_dependency(finding, workspace: Path) -> dict | None:
-    evidence = finding.evidence.filter(kind="scanner_output").first()
-    extra = (evidence.content if evidence else {}).get("extra") or {}
-    package, target = extra.get("package"), extra.get("recommended_version")
-    if not (package and target):
+    """Upgrade every fixable package of the finding in ONE edit of its manifest (D-049):
+    one patch, one sandbox run and one pull request per package.json / requirements.txt."""
+    from findings.dependencies import finding_entries, fixable
+
+    entries = fixable(finding_entries(finding))
+    if not entries:
         return None
     rel = finding.file_path or "package.json"
     if rel.endswith((".txt", ".in")):
-        from agents.definitions.python_fixes import fix_requirements
+        from agents.definitions.python_fixes import fix_requirements_all
 
-        return fix_requirements(finding, workspace, package, target)
+        return fix_requirements_all(finding, workspace, entries)
     if PurePosixPath(rel).name != "package.json":  # e.g. backend/package-lock.json
         rel = str(PurePosixPath(rel).parent / "package.json")
     text = _read(workspace, rel)
@@ -244,45 +246,75 @@ def fix_dependency(finding, workspace: Path) -> dict | None:
         rel, text = "package.json", _read(workspace, "package.json")
     if text is None:
         return None
-    match = re.search(rf'"{re.escape(package)}"\s*:\s*"[~^]?[\d.]+[^"]*"', text)
-    if match is None:
-        return fix_transitive_dependency(workspace, rel, text, package, target, extra)
+    new, direct, overridden = text, [], []
+    for entry in entries:  # direct dependencies first: an in-place version change
+        package, target = entry["package"], entry["recommended_version"]
+        match = re.search(rf'"{re.escape(package)}"\s*:\s*"[~^]?[\d.]+[^"]*"', new)
+        if match:
+            new = new.replace(match.group(0), f'"{package}": "^{target}"', 1)
+            direct.append(f"{package} → {target}")
+    folder = workspace / PurePosixPath(rel).parent
+    for entry in entries:  # then indirect ones: a package-manager override
+        package, target = entry["package"], entry["recommended_version"]
+        if f"{package} → {target}" in direct:
+            continue
+        updated, manager = _with_override(new, folder, package, target)
+        if updated is not None:
+            new = updated
+            overridden.append(f"{package} → {target}")
+    if new == text:
+        return None
+    parts = []
+    if direct:
+        parts.append("upgrade " + ", ".join(direct))
+    if overridden:
+        parts.append(
+            f"force fixed versions of indirect packages with a {manager} override: "
+            + ", ".join(overridden)
+        )
     return {
-        "edits": [{"path": rel, "find": match.group(0), "replace": f'"{package}": "^{target}"'}],
-        "rationale": f"Upgrade {package} to {target} or later, which fixes "
-        f"{len(extra.get('advisories', []))} known advisories.",
+        "edits": [{"path": rel, "find": text, "replace": new}],
+        "rationale": ("Fix known vulnerabilities in " + rel + ": " + "; ".join(parts) + ".")[:2900],
     }
+
+
+def _with_override(text: str, folder: Path, package: str, target: str) -> tuple[str | None, str]:
+    """package.json text with a fixed version forced for an indirectly installed package
+    (D-047): npm `overrides`, Yarn `resolutions` or pnpm `pnpm.overrides`."""
+    import json
+
+    manager = (
+        "pnpm"
+        if (folder / "pnpm-lock.yaml").is_file()
+        else ("Yarn" if (folder / "yarn.lock").is_file() else "npm")
+    )
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None, manager
+    if not isinstance(data, dict):
+        return None, manager
+    if manager == "pnpm":
+        section = data.setdefault("pnpm", {}).setdefault("overrides", {})
+    elif manager == "Yarn":
+        section = data.setdefault("resolutions", {})
+    else:
+        section = data.setdefault("overrides", {})
+    if not isinstance(section, dict) or isinstance(section.get(package), dict):
+        return None, manager  # a nested override already exists: leave it to a human
+    section[package] = f"^{target}"
+    indent = re.search(r"^([ \t]+)\"", text, re.M)
+    new = json.dumps(data, indent=indent.group(1) if indent else 2, ensure_ascii=False)
+    return new + ("\n" if text.endswith("\n") else ""), manager
 
 
 def fix_transitive_dependency(
     workspace: Path, rel: str, text: str, package: str, target: str, extra: dict
 ) -> dict | None:
-    """The vulnerable package is installed indirectly (a dependency of a dependency, e.g.
-    body-parser under express): force a fixed version with the package manager's own
-    override mechanism (D-047): npm `overrides`, Yarn `resolutions`, pnpm `pnpm.overrides`.
-    Verification reinstalls and runs the app and its tests, so an incompatible override is
-    caught before review."""
-    import json
-
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
+    """One indirectly installed package, forced to a fixed version with an override."""
+    new, manager = _with_override(text, workspace / PurePosixPath(rel).parent, package, target)
+    if new is None:
         return None
-    if not isinstance(data, dict):
-        return None
-    folder = workspace / PurePosixPath(rel).parent
-    if (folder / "pnpm-lock.yaml").is_file():
-        section, manager = data.setdefault("pnpm", {}).setdefault("overrides", {}), "pnpm"
-    elif (folder / "yarn.lock").is_file():
-        section, manager = data.setdefault("resolutions", {}), "Yarn"
-    else:
-        section, manager = data.setdefault("overrides", {}), "npm"
-    if not isinstance(section, dict) or isinstance(section.get(package), dict):
-        return None  # a nested override already exists: leave it to a human
-    section[package] = f"^{target}"
-    indent = re.search(r"^([ \t]+)\"", text, re.M)
-    new = json.dumps(data, indent=indent.group(1) if indent else 2, ensure_ascii=False)
-    new += "\n" if text.endswith("\n") else ""
     return {
         "edits": [{"path": rel, "find": text, "replace": new}],
         "rationale": f"{package} is installed indirectly (by another package). Force version "

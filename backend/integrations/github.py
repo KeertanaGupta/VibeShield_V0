@@ -146,8 +146,11 @@ class TokenGitHubClient:
 _client_factory = TokenGitHubClient
 
 
-def get_github_client() -> GitHubClient:
-    return _client_factory()
+def get_github_client(token: str | None = None) -> GitHubClient:
+    """A client acting with `token` (the user's own token, D-051), else the `.env` token."""
+    if _client_factory is TokenGitHubClient:
+        return TokenGitHubClient(token or None)
+    return _client_factory()  # test fake
 
 
 def set_client_factory(factory) -> None:
@@ -168,16 +171,27 @@ class AuthorizationResult:
 def verify_repository_access(user, owner: str, name: str) -> AuthorizationResult:
     """Design rule 7: the token's account must be the user's GitHub account and must have
     `admin` or `push` permission on the repository."""
+    from integrations.credentials import token_for_user
+
     if not (NAME_RE.match(owner) and NAME_RE.match(name)):
         raise GitHubError("Invalid repository name.")
-    client = get_github_client()
+    token = token_for_user(user)
+    if not token and _client_factory is TokenGitHubClient:
+        raise RepositoryNotAuthorized(
+            "Add your GitHub token first: open Settings → GitHub and save a token from your "
+            "own GitHub account."
+        )
+    client = get_github_client(token)
     account = client.get_authenticated_user()
     login = account.get("login", "")
     if not user.github_username:
-        raise RepositoryNotAuthorized("Set your GitHub username in your profile first.")
+        raise RepositoryNotAuthorized(
+            "Your GitHub account is not linked yet: save your GitHub token in Settings → GitHub."
+        )
     if login.lower() != user.github_username.lower():
         raise RepositoryNotAuthorized(
-            "The configured GitHub token does not belong to your GitHub account."
+            f"The GitHub token in use belongs to @{login}, not to your GitHub account "
+            f"@{user.github_username}. Save your own token in Settings → GitHub."
         )
     try:
         repo = client.get_repository(owner, name)
@@ -206,10 +220,11 @@ def verify_repository_access(user, owner: str, name: str) -> AuthorizationResult
     )
 
 
-def auth_header_for_git() -> str:
-    """`http.extraHeader` value for git clone/push — keeps the token out of remote URLs."""
-    token = settings.GITHUB_TOKEN
+def auth_header_for_git(token: str | None = None) -> str:
+    """`http.extraHeader` value for git clone/push — keeps the token out of remote URLs.
+    `token` is the project owner's own token (D-051); the `.env` token is the fallback."""
+    token = token or settings.GITHUB_TOKEN
     if not token:
-        raise GitHubError("GITHUB_TOKEN is not configured.")
+        raise GitHubError("No GitHub token: save one in Settings → GitHub.")
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     return f"Authorization: Basic {basic}"

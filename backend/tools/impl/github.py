@@ -66,8 +66,9 @@ def _git(workspace, *args, extra=()):
     return done.stdout.strip()
 
 
-def push_branch(workspace, branch: str) -> None:
-    """Separate function so tests can replace the network push."""
+def push_branch(workspace, branch: str, token: str | None = None) -> None:
+    """Separate function so tests can replace the network push. `token` is the project
+    owner's own GitHub token (D-051)."""
     from integrations.github import auth_header_for_git
 
     _git(
@@ -75,8 +76,14 @@ def push_branch(workspace, branch: str) -> None:
         "push",
         "origin",
         f"{branch}:refs/heads/{branch}",
-        extra=("-c", f"http.extraHeader={auth_header_for_git()}"),
+        extra=("-c", f"http.extraHeader={auth_header_for_git(token)}"),
     )
+
+
+def _owner_token(repository) -> str:
+    from integrations.credentials import token_for_user
+
+    return token_for_user(repository.project.owner)
 
 
 class BranchArgs(ToolArgs):
@@ -98,7 +105,7 @@ def create_branch(ctx: ToolContext, args: BranchArgs) -> dict:
     _git(workspace, "add", "-A")
     _git(workspace, "commit", "-q", "-m", args.commit_message, extra=identity)
     commit = _git(workspace, "rev-parse", "HEAD")
-    push_branch(workspace, args.branch)
+    push_branch(workspace, args.branch, token=_owner_token(repository))
     return {"branch": args.branch, "commit": commit, "repository": str(repository)}
 
 
@@ -115,7 +122,7 @@ def create_pull_request(ctx: ToolContext, args: PullRequestArgs) -> dict:
 
     patch, repository, _ = _context(ctx, args.patch_id)
     try:
-        pr = get_github_client().create_pull_request(
+        pr = get_github_client(_owner_token(repository)).create_pull_request(
             repository.owner,
             repository.name,
             head=args.branch,

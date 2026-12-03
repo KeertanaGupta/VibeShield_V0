@@ -18,6 +18,7 @@ from agents.handlers import handler
 from agents.models import AgentTask, TaskStatus, TaskType
 from agents.runtime import AgentRunError, AgentSpec, load_prompt, run_agent
 from agents.schemas import AgentResult, EvidenceItem
+from findings.dependencies import dependency_entries
 from remediation.models import Patch
 from scans.workspace import repo_dir
 from tools.executor import execute_tool
@@ -120,8 +121,13 @@ def _context(task) -> dict:
         "scanner": [
             {k: e.content.get(k) for k in ("summary", "message", "snippet")}
             | {
-                "package": (e.content.get("extra") or {}).get("package"),
-                "recommended_version": (e.content.get("extra") or {}).get("recommended_version"),
+                "packages": [
+                    {
+                        "package": p.get("package"),
+                        "recommended_version": p.get("recommended_version"),
+                    }
+                    for p in dependency_entries(e.content.get("extra"))
+                ][:40],
             }
             for e in finding.evidence.filter(kind="scanner_output")[:2]
         ],

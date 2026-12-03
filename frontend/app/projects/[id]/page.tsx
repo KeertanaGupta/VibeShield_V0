@@ -68,7 +68,13 @@ function ConnectRepository({ project, onDone }: { project: Project; onDone: () =
           <div>
             <Label>Repository</Label>
             <Input value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="your-name/your-app" required />
-            <p className="mt-1.5 text-xs text-muted">Only repositories your GitHub token can push to are accepted.</p>
+            <p className="mt-1.5 text-xs text-muted">
+              Uses your own GitHub token from{" "}
+              <Link href="/settings/" className="font-medium text-forest-700 underline">
+                Settings → GitHub
+              </Link>
+              . Only repositories it can push to are accepted.
+            </p>
           </div>
         ) : (
           <div>

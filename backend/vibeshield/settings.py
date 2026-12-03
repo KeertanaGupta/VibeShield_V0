@@ -138,6 +138,8 @@ REMEDIATION_MAX_ATTEMPTS = 2
 
 # --- GitHub (D-005) and benchmark apps (D-031) ---
 GITHUB_TOKEN = env("GITHUB_TOKEN", "")
+# Key for encrypting users' saved GitHub tokens (D-051). Empty = derived from DJANGO_SECRET_KEY.
+TOKEN_ENCRYPTION_KEY = env("TOKEN_ENCRYPTION_KEY", "")
 BENCHMARKS_ROOT = Path(env("BENCHMARKS_ROOT", "/benchmarks"))
 GIT_TIMEOUT_SECONDS = 300
 

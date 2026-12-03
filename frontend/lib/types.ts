@@ -124,6 +124,7 @@ export type TestRunRow = {
   status: string;
   passed: boolean | null;
   summary: Record<string, unknown>;
+  output_excerpt?: string;
 };
 
 export type PullRequestRow = {

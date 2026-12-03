@@ -112,9 +112,71 @@ def prepare_candidates(task) -> list[dict]:
     from scans.workspace import repo_dir
 
     candidates = merge_unauthenticated(candidates, task.scan.app_map or {}, repo_dir(task.scan_id))
+    candidates = merge_dependencies(candidates)
     for index, candidate in enumerate(candidates):
         candidate["index"] = index
     return candidates
+
+
+SEVERITY_ORDER = ["info", "low", "medium", "high", "critical"]
+
+
+def merge_dependencies(candidates: list[dict]) -> list[dict]:
+    """D-049: every vulnerable package of one lockfile / requirements file becomes ONE finding,
+    so it is fixed by one patch, verified by one sandbox run and shipped in one pull request
+    (instead of one of each per package, which made scans slow)."""
+    import hashlib
+
+    groups: dict[str, list[dict]] = {}
+    result: list[dict] = []
+    for candidate in candidates:
+        if candidate.get("category") == "vulnerable_dependency" and (
+            candidate.get("extra") or {}
+        ).get("package"):
+            key = candidate.get("file") or ""
+            if key not in groups:
+                groups[key] = []
+                result.append({"_group": key})
+            groups[key].append(candidate)
+        else:
+            result.append(candidate)
+    merged = []
+    for item in result:
+        if "_group" not in item:
+            merged.append(item)
+            continue
+        members = groups[item["_group"]]
+        if len(members) == 1:
+            merged.append(members[0])
+            continue
+        packages = [m["extra"] for m in members]
+        worst = max((m.get("severity") or "medium" for m in members), key=SEVERITY_ORDER.index)
+        lines = [
+            f"{p['package']}@{p.get('version')}"
+            + (
+                f" → {p['recommended_version']}"
+                if p.get("recommended_version")
+                else " (no fix yet)"
+            )
+            for p in packages
+        ]
+        fingerprint = hashlib.sha256(
+            "|".join(sorted(m["fingerprint"] for m in members)).encode()
+        ).hexdigest()
+        merged.append(
+            {
+                **members[0],
+                "rule_id": "osv.grouped",
+                "title": f"{len(members)} vulnerable dependencies in "
+                f"{item['_group'] or 'the project'}",
+                "message": "Known vulnerabilities in: " + ", ".join(lines) + ".",
+                "severity": worst,
+                "cwe": "CWE-1395",
+                "fingerprint": fingerprint,
+                "extra": {"packages": packages},
+            }
+        )
+    return merged
 
 
 AUTH_PACKAGES = {
@@ -266,11 +328,13 @@ def _prompt_view(candidate: dict) -> dict:
         "snippet",
     ]
     view = {k: candidate.get(k) for k in keys if candidate.get(k) not in (None, "", [])}
-    extra = candidate.get("extra") or {}
-    if "package" in extra:
-        view["package"] = {
-            k: extra.get(k) for k in ("package", "version", "recommended_version", "advisories")
-        }
+    from findings.dependencies import dependency_entries
+
+    entries = dependency_entries(candidate.get("extra"))
+    if entries:
+        view["packages"] = [
+            {k: e.get(k) for k in ("package", "version", "recommended_version")} for e in entries
+        ][:40]
     return view
 
 

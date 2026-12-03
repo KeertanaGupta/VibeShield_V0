@@ -351,6 +351,40 @@ def fix_python_secret(finding, workspace: Path) -> dict | None:
 # --- vulnerable dependencies ------------------------------------------------------------------
 
 
+def _requirements_with(text: str, package: str, target: str) -> str | None:
+    """requirements text with `package` pinned to the fixed version (or, when it is only
+    installed indirectly, a `package>=fixed` constraint appended)."""
+    name = "[-_.]".join(re.escape(part) for part in re.split(r"[-_.]", package))
+    match = re.search(
+        rf"^(?P<name>{name})\s*(?:\[[^\]]*\])?\s*[=~<>!]=?[^\n#;]*", text, re.M | re.I
+    )
+    if match:
+        return text.replace(match.group(0), f"{match['name']}=={target}", 1)
+    if not text.strip():
+        return None
+    return text.rstrip("\n") + f"\n{package}>={target}\n"
+
+
+def fix_requirements_all(finding, workspace: Path, entries: list[dict]) -> dict | None:
+    """All vulnerable packages of one requirements file in one edit (D-049)."""
+    rel = finding.file_path if finding.file_path.endswith((".txt", ".in")) else "requirements.txt"
+    text = _read(workspace, rel)
+    if text is None:
+        return None
+    new, done = text, []
+    for entry in entries:
+        updated = _requirements_with(new, entry["package"], entry["recommended_version"])
+        if updated is not None and updated != new:
+            new = updated
+            done.append(f"{entry['package']} → {entry['recommended_version']}")
+    if new == text:
+        return None
+    return {
+        "edits": [{"path": rel, "find": text, "replace": new}],
+        "rationale": f"Fix known vulnerabilities in {rel}: " + ", ".join(done) + ".",
+    }
+
+
 def fix_requirements(finding, workspace: Path, package: str, target: str) -> dict | None:
     rel = finding.file_path if finding.file_path.endswith(".txt") else "requirements.txt"
     text = _read(workspace, rel)

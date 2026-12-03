@@ -121,24 +121,28 @@ def guidance(finding, workspace: Path | None = None) -> dict:
             ],
         }
     if category == "vulnerable_dependency":
-        evidence = finding.evidence.filter(kind="scanner_output").first()
-        extra = (evidence.content if evidence else {}).get("extra") or {}
-        package = extra.get("package") or "the package"
-        target = extra.get("recommended_version")
-        if target:
-            step = f"Upgrade {package} to {target} or later and run your tests."
-        else:
-            step = (
-                f"No fixed release of {package} is published yet: replace it, remove it "
+        from findings.dependencies import finding_entries
+
+        entries = finding_entries(finding)
+        steps = []
+        for entry in entries[:15]:
+            package, target = entry.get("package"), entry.get("recommended_version")
+            steps.append(
+                f"Upgrade {package} to {target} or later."
+                if target
+                else f"No fixed release of {package} is published yet: replace or remove it, "
                 "or limit what untrusted input reaches it, and watch for a fix."
             )
+        steps.append(
+            "A package installed by another package is upgraded by upgrading that parent "
+            "or by an override (npm `overrides`, Yarn `resolutions`). Then run your tests."
+        )
+        names = ", ".join(e.get("package", "?") for e in entries[:6])
         return {
-            "summary": f"{package} has known vulnerabilities.",
-            "steps": [
-                step,
-                f"If {package} comes from another package, upgrade that parent package or "
-                "add an override (npm `overrides`, Yarn `resolutions`).",
-            ],
+            "summary": f"Known vulnerabilities in {names or 'a dependency'}"
+            + (f" and {len(entries) - 6} more" if len(entries) > 6 else "")
+            + ".",
+            "steps": steps,
         }
     if category == "auth_weakness":
         return {

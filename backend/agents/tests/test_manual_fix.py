@@ -147,3 +147,71 @@ def test_guidance_for_missing_authentication_is_concrete():
     advice = guidance(finding)
     assert "no login" in advice["summary"] and len(advice["steps"]) >= 3
     assert "requireLogin" in as_text(advice)
+
+
+def test_dependencies_of_one_lockfile_become_one_finding():
+    from agents.definitions.security_analyzer import merge_dependencies
+
+    def dep(name, file, rec="9.9.9", sev="medium"):
+        return {
+            "category": "vulnerable_dependency",
+            "file": file,
+            "severity": sev,
+            "fingerprint": name + file,
+            "title": f"Vulnerable dependency {name}",
+            "extra": {"package": name, "version": "1.0.0", "recommended_version": rec},
+        }
+
+    other = {"category": "injection", "file": "app.js", "fingerprint": "x"}
+    result = merge_dependencies(
+        [
+            dep("qs", "backend/package-lock.json"),
+            other,
+            dep("ms", "backend/package-lock.json", sev="high"),
+            dep("vite", "frontend/package-lock.json"),
+        ]
+    )
+    assert len(result) == 3 and result[1] is other
+    grouped = result[0]
+    assert grouped["title"] == "2 vulnerable dependencies in backend/package-lock.json"
+    assert [p["package"] for p in grouped["extra"]["packages"]] == ["qs", "ms"]
+    assert grouped["severity"] == "high" and grouped["cwe"] == "CWE-1395"
+    assert result[2]["extra"]["package"] == "vite"  # a single package stays as it was
+
+
+def test_one_edit_upgrades_direct_and_indirect_packages(tmp_path, monkeypatch):
+    from agents.definitions import heuristic_fixes
+    from findings import dependencies
+
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "package.json").write_text(PKG)
+    (tmp_path / "backend" / "package-lock.json").write_text("{}")
+    entries = [
+        {"package": "express", "recommended_version": "4.21.2"},
+        {"package": "qs", "recommended_version": "6.14.1"},
+        {"package": "nofix", "recommended_version": None},
+    ]
+    monkeypatch.setattr(dependencies, "finding_entries", lambda finding: entries)
+    finding = SimpleNamespace(file_path="backend/package-lock.json")
+    fix = heuristic_fixes.fix_dependency(finding, tmp_path)
+    (edit,) = fix["edits"]
+    data = json.loads(edit["replace"])
+    assert data["dependencies"]["express"] == "^4.21.2"
+    assert data["overrides"] == {"qs": "^6.14.1"}
+    assert "nofix" not in edit["replace"]
+
+
+def test_requirements_get_all_upgrades_in_one_edit(tmp_path):
+    from agents.definitions.python_fixes import fix_requirements_all
+
+    (tmp_path / "requirements.txt").write_text("fastapi==0.115.6\nPyYAML==5.3.1\n")
+    finding = SimpleNamespace(file_path="requirements.txt")
+    fix = fix_requirements_all(
+        finding,
+        tmp_path,
+        [
+            {"package": "pyyaml", "recommended_version": "5.4"},
+            {"package": "starlette", "recommended_version": "0.47.2"},
+        ],
+    )
+    assert fix["edits"][0]["replace"] == "fastapi==0.115.6\nPyYAML==5.4\nstarlette>=0.47.2\n"

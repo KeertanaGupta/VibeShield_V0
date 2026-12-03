@@ -313,7 +313,9 @@ def test_fix_is_verified_when_exploit_blocked_and_tests_pass(scan, finding, repo
     patch = Patch.objects.get()
     assert patch.status == "tested_ok" and OWNERSHIP.strip() in patch.diff
     kinds = dict(TestRun.objects.values_list("kind", "passed"))
-    assert kinds == {"unit": True, "integration": None, "security_regression": True}
+    # no integration tests in the project: VibeShield's generated smoke test runs (D-050)
+    assert kinds == {"unit": True, "integration": True, "security_regression": True}
+    assert TestRun.objects.get(kind="integration").summary["generated"] is True
     after = finding.evidence.get(kind="test_output", content__phase="after_fix")
     assert after.supports == "for" and after.content["exploit_status"] == {
         "before": 200,

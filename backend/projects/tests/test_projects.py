@@ -121,7 +121,8 @@ def test_token_of_another_account_is_refused(client, new_project, fake_github, m
         format="json",
     )
     assert response.status_code == 403
-    assert "does not belong" in response.json()["detail"]
+    assert "belongs to @somebody-else" in response.json()["detail"]
+    assert "Settings → GitHub" in response.json()["detail"]
 
 
 def test_user_without_github_username_is_refused(client, user, new_project):

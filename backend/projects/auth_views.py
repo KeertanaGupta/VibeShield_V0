@@ -138,3 +138,35 @@ class ProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["email", "github_username"]
+
+
+class GitHubTokenSerializer(serializers.Serializer):
+    token = serializers.CharField(max_length=300, trim_whitespace=True)
+
+
+class GitHubTokenView(APIView):
+    """GET status · PUT {token} save (checked with GitHub, stored encrypted) · DELETE remove.
+    The token is never returned (D-051)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from integrations import credentials
+
+        return Response(credentials.status(request.user))
+
+    def put(self, request):
+        from integrations import credentials
+
+        serializer = GitHubTokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            data = credentials.save_token(request.user, serializer.validated_data["token"])
+        except credentials.CredentialError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(data)
+
+    def delete(self, request):
+        from integrations import credentials
+
+        return Response(credentials.remove_token(request.user))
